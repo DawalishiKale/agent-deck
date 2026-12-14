@@ -25,7 +25,7 @@
   - `opencode`
 - **源码运行 / 构建**：[Bun](https://bun.sh) 1.3+
 - **可选系统工具**：
-  - `xclip` — X11 剪贴板复制与图片粘贴（`Ctrl+V`）
+  - `wl-clipboard`（Wayland）或 `xclip`（X11）— 剪贴板复制与图片粘贴（`Ctrl+V`）
   - `gio` — 将移除的项目目录移至系统回收站
   - `tmux` — AGY 仅对话回退（`/rewind`、`/undo`）所需
 

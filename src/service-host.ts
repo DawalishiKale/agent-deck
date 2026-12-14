@@ -7,6 +7,7 @@ import { Quota } from './quota'
 import { harnesses, type Harness } from './rpc'
 import { HostedSession } from './service-session'
 import { endpoint, protocol, receive, write, type Request, type Target } from './service-wire'
+import pkg from '../package.json'
 
 export function startServiceHost() {
   // The launcher holds an exclusive flock across exec. Only its owner can replace a stale socket.
@@ -54,7 +55,7 @@ async function dispatch(socket: Socket, { command, target, data }: Request) {
   if (stopping) throw Error('服务正在停止')
   const h: Harness = data.harness
   switch (command) {
-    case 'status': return { protocol, pid: process.pid, sessions: sessions.size, active: active(), clients: clients.size - 1 }
+    case 'status': return { protocol, version: pkg.version, pid: process.pid, sessions: sessions.size, active: active(), clients: clients.size - 1 }
     case 'shutdown':
       if (active()) throw Error('有任务正在执行，请结束后再停止或重启服务')
       stopping = true

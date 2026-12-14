@@ -1086,13 +1086,19 @@ test('project cleanup protects top-level dirs, cleans git repos safely, and dele
   expect(isProtectedDirectory(join(homedir(), '.ssh'))).toBe(true)
   expect(isProtectedDirectory(resolve(import.meta.dir, '..'))).toBe(true)
   const customProtected = mkdtempSync(join(tmpdir(), 'deck-protected-'))
+  const linkRoot = mkdtempSync(join(tmpdir(), 'deck-link-'))
+  const { symlinkSync } = await import('node:fs')
+  const protectedLink = join(linkRoot, 'alias')
+  symlinkSync(customProtected, protectedLink)
   const prevProtected = process.env.AGENT_DECK_PROTECTED_DIRS
   process.env.AGENT_DECK_PROTECTED_DIRS = customProtected
   try {
     expect(isProtectedDirectory(customProtected)).toBe(true)
+    expect(isProtectedDirectory(protectedLink)).toBe(true)
   } finally {
     if (prevProtected === undefined) delete process.env.AGENT_DECK_PROTECTED_DIRS
     else process.env.AGENT_DECK_PROTECTED_DIRS = prevProtected
+    rmSync(linkRoot, { recursive: true, force: true })
     rmSync(customProtected, { recursive: true, force: true })
   }
 

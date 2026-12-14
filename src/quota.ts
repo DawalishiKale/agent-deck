@@ -95,24 +95,31 @@ export async function readQuota(source: Source, cwd: string, signal: AbortSignal
   }
   const command = source === 'credits' ? 'credits' : 'usage'
   const args = source === 'credits' ? ['agy', '-p', '/credits', '--output-format', 'json'] : ['agy', 'usage', '--json']
+  const effective = AbortSignal.any([signal, AbortSignal.timeout(30000)])
   const proc = Bun.spawn(args, {
-    cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', signal,
+    cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', signal: effective,
   })
   // AGY emits the complete command result about a second before process exit.
   // Decode split UTF-8/JSON chunks and publish as soon as the result is valid.
   const decoder = new TextDecoder()
   let text = ''
-  for await (const chunk of proc.stdout) {
-    text += decoder.decode(chunk, { stream: true })
-    if (!text.trimEnd().endsWith('}')) continue
-    let result: Payload
-    try { result = JSON.parse(text) } catch { continue }
-    if (result.command?.name !== command || result.num_turns !== 0) throw Error('Unexpected AGY response')
-    const data = result.command.data
-    if (source === 'credits') return { limits: [], note: Number.isFinite(data.remaining_credits) ? `G1 剩余积分：${data.remaining_credits}` : undefined }
-    return agyReport(data)
+  try {
+    for await (const chunk of proc.stdout) {
+      text += decoder.decode(chunk, { stream: true })
+      if (!text.trimEnd().endsWith('}')) continue
+      let result: Payload
+      try { result = JSON.parse(text) } catch { continue }
+      if (result.command?.name !== command || result.num_turns !== 0) throw Error('Unexpected AGY response')
+      const data = result.command.data
+      if (source === 'credits') return { limits: [], note: Number.isFinite(data.remaining_credits) ? `G1 剩余积分：${data.remaining_credits}` : undefined }
+      return agyReport(data)
+    }
+    throw Error('AGY query failed')
+  } finally {
+    if (proc.exitCode === null) {
+      try { proc.kill() } catch { /* Process already exited. */ }
+    }
   }
-  throw Error('AGY query failed')
 }
 
 export function localTime(ms: number) {

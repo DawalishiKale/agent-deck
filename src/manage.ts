@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,28 +9,51 @@ import type { Session } from './session'
 
 const DECK_ROOT = import.meta.dir.startsWith('/$bunfs/') ? '' : resolve(import.meta.dir, '..')
 
+function canonicalPaths(p: string): string[] {
+  const abs = resolve(p)
+  try {
+    const real = realpathSync(abs)
+    return real === abs ? [abs] : [abs, real]
+  } catch { return [abs] }
+}
+
 export function isProtectedDirectory(cwd: string): boolean {
-  const target = resolve(cwd)
-  const home = resolve(homedir())
-  if (target === '/' || target === home) return true
+  const targets = canonicalPaths(cwd)
+  const homes = canonicalPaths(homedir())
+  for (const target of targets) {
+    if (target === '/' || homes.includes(target)) return true
+  }
   const protectedSubdirs = [
     'Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Public', 'Templates', 'Videos',
     '.config', '.local', '.cache', '.ssh', '.gnupg', '.gemini', '.codex', '.agents', '.opencode',
   ]
-  for (const rel of protectedSubdirs) {
-    if (target === join(home, rel)) return true
+  const protectedSet = new Set<string>()
+  for (const home of homes) {
+    for (const rel of protectedSubdirs) {
+      for (const p of canonicalPaths(join(home, rel))) protectedSet.add(p)
+    }
   }
   const extra = process.env.AGENT_DECK_PROTECTED_DIRS
   if (extra) {
+    const primaryHome = homes[0]
     for (const raw of extra.split(':')) {
       const entry = raw.trim()
       if (!entry) continue
-      const dir = entry === '~' ? home : entry.startsWith('~/') ? join(home, entry.slice(2)) : resolve(home, entry)
-      if (target === dir) return true
+      const dir = entry === '~' ? primaryHome : entry.startsWith('~/') ? join(primaryHome, entry.slice(2)) : resolve(primaryHome, entry)
+      for (const p of canonicalPaths(dir)) protectedSet.add(p)
     }
   }
+  for (const target of targets) {
+    if (protectedSet.has(target)) return true
+  }
   // Never allow trashing agent-deck itself or any ancestor directory containing it.
-  if (DECK_ROOT && (target === DECK_ROOT || DECK_ROOT.startsWith(target + '/'))) return true
+  if (DECK_ROOT) {
+    for (const root of canonicalPaths(DECK_ROOT)) {
+      for (const target of targets) {
+        if (target === root || root.startsWith(target + '/')) return true
+      }
+    }
+  }
   return false
 }
 

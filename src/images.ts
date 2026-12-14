@@ -57,7 +57,21 @@ export async function readPhoto(cwd: string, path: string) {
 }
 
 export async function readClipboard() {
-  if (!process.env.DISPLAY || !Bun.which('xclip')) throw Error('无法读取桌面剪贴板，请使用 /image 路径')
+  if (process.env.WAYLAND_DISPLAY && Bun.which('wl-paste')) {
+    async function get(args: string[]) {
+      const proc = Bun.spawn(['wl-paste', ...args], { stdout: 'pipe', stderr: 'ignore', timeout: 4000 })
+      const data = await new Response(proc.stdout).bytes()
+      if (await proc.exited) throw Error('无法读取剪贴板')
+      return data
+    }
+    const targets = decodePasteBytes(await get(['--list-types'])).split(/\s+/)
+    const type = formats.find(t => targets.includes(t))
+    if (type) return photo(await get(['--type', type]))
+    const textType = targets.includes('text/uri-list') ? 'text/uri-list'
+      : targets.includes('text/plain;charset=utf-8') ? 'text/plain;charset=utf-8' : 'text/plain'
+    return decodePasteBytes(await get(['--no-newline', '--type', textType]))
+  }
+  if (!process.env.DISPLAY || !Bun.which('xclip')) throw Error('无法读取桌面剪贴板，请安装 wl-clipboard 或 xclip，或使用 /image 路径')
   async function get(target: string) {
     const proc = Bun.spawn(['xclip', '-selection', 'clipboard', '-o', '-target', target], {
       stdout: 'pipe', stderr: 'ignore', timeout: 4000,

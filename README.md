@@ -25,7 +25,7 @@ A terminal client for AI coding agents (**Codex**, **Antigravity / AGY**, and **
   - `opencode`
 - **From source**: [Bun](https://bun.sh) 1.3+
 - **Optional system tools**:
-  - `xclip` — X11 clipboard copy and image paste (`Ctrl+V`)
+  - `wl-clipboard` (Wayland) or `xclip` (X11) — clipboard copy and image paste (`Ctrl+V`)
   - `gio` — move removed project directories to the system trash
   - `tmux` — required for AGY chat-only `/rewind` and `/undo`
 

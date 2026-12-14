@@ -17,6 +17,7 @@ import { monitorQuotas } from './quota-monitor'
 import { saveLast, saveRestart, type Workspace } from './restart'
 import { isCompiled, RemoteSession, type DeckClient } from './service-client'
 import { imagePaths, photo, readClipboard, readPhoto, type Photo } from './images'
+import pkg from '../package.json'
 
 const titles = {
   commands: '搜索命令', harness: '选择 Harness', session: '搜索会话', project: '搜索项目或输入路径', tabs: '切换标签页',
@@ -103,6 +104,11 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     clearTimeout(timer); setNotice(text); timer = setTimeout(() => setNotice(''), 3800)
   }
   if (service) {
+    if (service.serverVersion !== undefined && service.serverVersion !== pkg.version) {
+      notify(service.serverVersion
+        ? `后台服务 (v${service.serverVersion}) 与当前 (v${pkg.version}) 版本不一致，空闲时运行 deck service restart`
+        : '后台服务版本较旧，空闲时运行 deck service restart')
+    }
     // Reattach inactive tabs as well: a turn may still be running after a terminal was lost.
     for (const tab of tabs()) if (tab instanceof RemoteSession && props.workspace) {
       pendingRestore.delete(tab)
@@ -135,7 +141,10 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   }
   const clipboard = (text?: string) => {
     if (!text) { notify('没有可复制的内容'); return }
-    if (process.env.DISPLAY && Bun.which('xclip')) {
+    if (process.env.WAYLAND_DISPLAY && Bun.which('wl-copy')) {
+      const clip = Bun.spawn(['wl-copy'], { stdin: new Blob([text]), stdout: 'ignore', stderr: 'ignore' })
+      void clip.exited.then(code => notify(code ? '复制失败' : '已复制'))
+    } else if (process.env.DISPLAY && Bun.which('xclip')) {
       const clip = Bun.spawn(['xclip', '-selection', 'clipboard'], { stdin: new Blob([text]), stdout: 'ignore', stderr: 'ignore' })
       void clip.exited.then(code => notify(code ? '复制失败' : '已复制'))
     } else notify(renderer.copyToClipboardOSC52(text) ? '已复制' : '终端未开启剪贴板')
@@ -173,9 +182,12 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   })
   function clearDraft() { editor.clear(); current().state.images = [] }
   renderer.on('selection', copy)
-  // Sync both process cwd and Kitty OSC 7 so Ctrl+Shift+T follows the active tab even with gitstatusd on the TTY.
+  // Sync both process cwd and OSC 7 so new terminal tabs follow the active tab.
+  const isKitty = Boolean(process.env.KITTY_WINDOW_ID || process.env.TERM === 'xterm-kitty')
   const reportCwd = (cwd: string) => {
-    if (process.stdout.isTTY) process.stdout.write(`\x1b]7;kitty-shell-cwd://${hostname()}${cwd}\x07`)
+    if (!process.stdout.isTTY) return
+    const uri = isKitty ? `kitty-shell-cwd://${hostname()}${cwd}` : `file://${hostname()}${encodeURI(cwd)}`
+    process.stdout.write(`\x1b]7;${uri}\x07`)
   }
   createEffect(() => {
     const cwd = current().cwd

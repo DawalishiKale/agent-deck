@@ -1,6 +1,6 @@
 {
   "name": "agent-deck",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A terminal client for AI coding agents (Codex, Antigravity, OpenCode)",
   "type": "module",
   "license": "MIT",

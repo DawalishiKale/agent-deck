@@ -15,6 +15,7 @@ export class DeckClient {
   private pending = new Map<number, PromiseWithResolvers<any>>()
   readonly tabs = new Map<string, RemoteSession>()
   private closing = false
+  serverVersion?: string
   constructor(private socket: Socket) {
     receive(socket, frame => {
       if (frame.key) return this.tabs.get(frame.key)?.apply(frame)
@@ -41,6 +42,7 @@ export class DeckClient {
     try {
       const result = await this.call('status')
       if (result.protocol !== protocol) throw Error('协议不匹配，请运行 deck service restart')
+      this.serverVersion = typeof result.version === 'string' ? result.version : ''
       return result
     } finally { this.socket.setTimeout(0) }
   }
@@ -101,7 +103,7 @@ export async function manageService(action: string) {
     if (action === 'start' || action === 'restart') client ??= await ensure()
     if (!client) return console.log('Deck 服务未运行')
     const s = await client.status()
-    console.log(`Deck 服务运行中 · PID ${s.pid} · ${s.clients} 个前端 · ${s.sessions} 个托管会话 · ${s.active} 个任务`)
+    console.log(`Deck 服务运行中${s.version ? ` (v${s.version})` : ''} · PID ${s.pid} · ${s.clients} 个前端 · ${s.sessions} 个托管会话 · ${s.active} 个任务`)
     console.log(endpoint())
   } finally { client?.close() }
 }

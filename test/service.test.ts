@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { discover, ensure, RemoteSession, type DeckClient } from '../src/service-client'
 import { endpoint } from '../src/service-wire'
 import { restoreLast, saveLast } from '../src/restart'
+import pkg from '../package.json'
 
 // A deliberately unfinished native turn. Resuming it through a second CLI
 // process would lose the message and the ability to cancel the original turn.
@@ -62,7 +63,10 @@ test('one execution survives disconnect; independent viewers rejoin, protect dra
     while (viewer.state.phase && Date.now() < deadline) await Bun.sleep(10)
     expect(viewer.state.messages.at(-1)?.text).toBe('已中断')
     expect(viewer.state.generationStartedAt).toBe(0)
-    expect((await b.status()).active).toBe(0)
+    const st = await b.status()
+    expect(st.active).toBe(0)
+    expect(st.version).toBe(pkg.version)
+    expect(b.serverVersion).toBe(pkg.version)
   } finally {
     const service = process.env.XDG_RUNTIME_DIR === dir ? await discover().catch(() => undefined) : undefined
     if (service) {
