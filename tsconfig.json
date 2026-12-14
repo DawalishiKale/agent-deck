@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "ESNext", "moduleResolution": "Bundler",
+    "jsx": "preserve", "jsxImportSource": "@opentui/solid", "allowImportingTsExtensions": true, "resolveJsonModule": true,
+    "strict": true, "skipLibCheck": true, "noEmit": true, "types": ["bun"]
+  },
+  "include": ["src", "test"]
+}

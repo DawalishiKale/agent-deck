@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.slim/
+.DS_Store
+*.log

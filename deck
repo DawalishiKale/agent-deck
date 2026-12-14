@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(readlink -f "$0")")
+start=$PWD
+cd "$root"
+exec env AGENT_DECK_CWD="$start" bun src/main.tsx "$@"

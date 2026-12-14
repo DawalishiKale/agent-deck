@@ -1,0 +1,34 @@
+{
+  "name": "agent-deck",
+  "version": "0.2.0",
+  "description": "A terminal client for AI coding agents (Codex, Antigravity, OpenCode)",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DawalishiKale/agent-deck.git"
+  },
+  "homepage": "https://github.com/DawalishiKale/agent-deck#readme",
+  "bugs": {
+    "url": "https://github.com/DawalishiKale/agent-deck/issues"
+  },
+  "bin": {
+    "deck": "./deck"
+  },
+  "scripts": {
+    "start": "bun src/main.tsx",
+    "check": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun run script/build.ts"
+  },
+  "dependencies": {
+    "@opencode/client": "2.5.1",
+    "@opentui/core": "0.9.17",
+    "@opentui/solid": "0.9.17",
+    "solid-js": "^1.9.12"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.3"
+  }
+}
