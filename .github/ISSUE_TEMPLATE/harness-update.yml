@@ -1,0 +1,48 @@
+name: Harness Upstream Update
+description: Track an upstream Codex, Antigravity (AGY), or OpenCode update and its adaptation work
+title: "chore(adapter): adapt to <harness> <version>"
+labels: ["harness-update"]
+body:
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Harness
+      options:
+        - Codex
+        - Antigravity (AGY)
+        - OpenCode
+        - Multiple
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Version change (old -> new)
+      placeholder: "e.g. v2.5.1 -> v2.6.0"
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Release notes / Changelog link
+      placeholder: "https://github.com/... or local CLI changelog"
+  - type: textarea
+    id: changes
+    attributes:
+      label: Upstream changes & impact
+      description: Protocol changes, breaking CLI flag/output changes, or new capabilities worth adopting.
+      placeholder: |
+        - Protocol / API changes:
+        - Breaking changes:
+        - New capabilities to adopt:
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Adaptation checklist
+      options:
+        - label: Update adapter / transport implementation (`src/adapters/`, `src/opencode-api.ts`, etc.)
+        - label: Add or update regression tests (`bun run check && bun test`)
+        - label: Smoke-test against the updated local CLI
+        - label: Update `docs/HARNESS_TRACKING.md` baseline and `CHANGELOG.md`

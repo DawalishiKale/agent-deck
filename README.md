@@ -122,7 +122,7 @@ bun test        # Run the unit and TUI test suite
 bun run build   # Compile standalone Linux binary to dist/deck
 ```
 
-See [AGENTS.md](./AGENTS.md) for the codebase layout and contributor conventions.
+See [AGENTS.md](./AGENTS.md) for the codebase layout and contributor conventions, [CHANGELOG.md](./CHANGELOG.md) for release notes, and [docs/HARNESS_TRACKING.md](./docs/HARNESS_TRACKING.md) for verified upstream harness versions and adaptation tracking.
 
 ## License
 

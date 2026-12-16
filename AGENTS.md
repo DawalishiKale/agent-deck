@@ -18,6 +18,7 @@ Multi-harness terminal client (Codex, Antigravity/AGY, OpenCode) built with Bun,
 - `src/opencode-api.ts` / `src/opencode-panels.ts` / `src/opencode-sidebar.tsx` — OpenCode service API, SSE events, and sidebar panels
 - `src/history.ts` / `src/manage.ts` / `src/restart.ts` — session catalog, project safety checks, and workspace snapshots
 - `src/quota.ts` / `src/quota-monitor.ts` / `src/images.ts` / `src/agy-rewind.ts` — quotas, image attachments, and AGY rewind
+- `CHANGELOG.md` / `docs/HARNESS_TRACKING.md` / `.github/ISSUE_TEMPLATE/harness-update.yml` — release history and upstream harness compatibility tracking
 
 ## Conventions
 

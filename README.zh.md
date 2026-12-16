@@ -122,7 +122,7 @@ bun test        # 运行单元测试与 TUI 测试套件
 bun run build   # 编译独立 Linux 二进制到 dist/deck
 ```
 
-代码目录说明与开发约定见 [AGENTS.md](./AGENTS.md)。
+代码目录与开发约定见 [AGENTS.md](./AGENTS.md)，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)，上游 Harness 版本基线与适配跟踪流程见 [docs/HARNESS_TRACKING.md](./docs/HARNESS_TRACKING.md)。
 
 ## 许可证
 
