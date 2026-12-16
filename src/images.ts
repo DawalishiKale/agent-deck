@@ -1,4 +1,5 @@
 import { decodePasteBytes, imageInfo } from '@opentui/core'
+import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expand } from './history'
@@ -33,6 +34,23 @@ export function deferredPhoto(data: string) {
     return cached
   }
   load.encoded = () => data || (cached ? Buffer.from(cached.bytes).toString('base64') : '')
+  return load
+}
+
+export function deferredPhotoFile(path: string) {
+  let cached: Photo | undefined
+  let failed = false
+  const load = () => {
+    if (!cached && !failed) {
+      try { cached = photo(new Uint8Array(readFileSync(path)), basename(path)) }
+      catch { failed = true }
+    }
+    return cached
+  }
+  load.encoded = () => {
+    if (cached) return Buffer.from(cached.bytes).toString('base64')
+    try { return readFileSync(path).toString('base64') } catch { return '' }
+  }
   return load
 }
 

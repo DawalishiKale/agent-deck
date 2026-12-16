@@ -11,7 +11,7 @@ Agent Deck 依赖三个上游 AI 编程代理（**Codex**、**Antigravity / AGY*
 
 | Harness | 已验证版本 | 对接方式 / 协议 | 关键适配文件 |
 | --- | --- | --- | --- |
-| **Codex** | `codex-cli 0.177.3` | `codex app-server` (JSON-RPC stdio) + `codex exec --ephemeral` (`/btw`) | [src/adapters/codex.ts](../src/adapters/codex.ts), [src/rpc.ts](../src/rpc.ts), [src/quota.ts](../src/quota.ts), [src/manage.ts](../src/manage.ts) |
+| **Codex** | `codex-cli 0.178.0` | `codex app-server` (JSON-RPC stdio, `experimentalApi`) + `codex exec --ephemeral` (`/btw`) | [src/adapters/codex.ts](../src/adapters/codex.ts), [src/rpc.ts](../src/rpc.ts), [src/quota.ts](../src/quota.ts), [src/manage.ts](../src/manage.ts) |
 | **Antigravity (AGY)** | `1.5.32` | `agy acp` (ACP JSON-RPC stdio) + `agy -p` (`/btw` / `/credits`) + `agy usage --json` + `tmux` (`/rewind`) | [src/adapters/agy.ts](../src/adapters/agy.ts), [src/adapters/acp.ts](../src/adapters/acp.ts), [src/agy-rewind.ts](../src/agy-rewind.ts), [src/quota.ts](../src/quota.ts), [src/manage.ts](../src/manage.ts) |
 | **OpenCode** | `v2.5.1` | `opencode acp` (ACP JSON-RPC stdio) + `@opencode/client` HTTP/SSE (`session/:id/generate`, `revert`, `fork`, `steer`) | [src/adapters/opencode.ts](../src/adapters/opencode.ts), [src/opencode-api.ts](../src/opencode-api.ts), [src/opencode-panels.ts](../src/opencode-panels.ts), [src/opencode-sidebar.tsx](../src/opencode-sidebar.tsx), [package.json](../package.json) |
 
@@ -91,3 +91,4 @@ EOF
 | 2026-12-14 | `v0.2.0` | Codex `0.177.3` / AGY `1.5.32` / OpenCode `v2.5.1` | 建立初始三端适配基线：拆出 `src/adapters/`、支持三端 `/btw`（OpenCode 禁调工具提示、AGY 临时会话自动清理）、修复 AGY 末尾 `ERROR_MESSAGE` 静默丢失 | `a7c4f2c` |
 | 2026-12-14 | `v0.2.1` | AGY `1.5.32` | 为 `agy usage --json` 与 `agy -p /credits` 补 30s 超时与退出子进程清理；服务状态上报版本便于升级核对 | `2466ba0` |
 | 2026-12-16 | `Unreleased` (`v0.2.2`) | OpenCode `v2.5.1` 交互对齐 | 对齐 OpenCode 退出键位与命令（空输入 `Ctrl+C`/`Ctrl+D`、`/exit`、`/q`、`exit`/`quit`/`:q`）及每格 3 行滚轮步长 | [#1](https://github.com/DawalishiKale/agent-deck/issues/1), [#2](https://github.com/DawalishiKale/agent-deck/issues/2), [#3](https://github.com/DawalishiKale/agent-deck/issues/3), [#4](https://github.com/DawalishiKale/agent-deck/issues/4) (`0ba8101`) |
+| 2026-12-16 | `Unreleased` (`v0.2.2`) | Codex `0.177.3 -> 0.178.0` | 启用 `experimentalApi` 协商（老版本自动回退）、历史预览传 `deferImages: true`、历史图片改为按需懒解码（含 `localImage` / `savedPath` / `imageRef`）、补齐 `subAgentActivity` / `webSearch` / `imageView` / `sleep` / `collabAgentToolCall` / `contextCompaction` 渲染，并在 `thread/fork` 显式保留权限策略 | [#5](https://github.com/DawalishiKale/agent-deck/issues/5) |

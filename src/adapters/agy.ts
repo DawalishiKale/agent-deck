@@ -1,9 +1,9 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { agyRewind } from '../agy-rewind'
 import { agyPreview, saveAgyPreview } from '../history'
-import { photo, type Photo } from '../images'
+import { deferredPhotoFile } from '../images'
 import { deleteSession } from '../manage'
 import type { Payload, Rpc } from '../rpc'
 import type { Message } from '../session'
@@ -16,22 +16,7 @@ export function agyTranscriptPath(id: string) {
   return join(root, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')
 }
 
-export function deferredPhotoFile(path: string) {
-  let cached: Photo | undefined
-  let failed = false
-  const load = () => {
-    if (!cached && !failed) {
-      try { cached = photo(new Uint8Array(readFileSync(path)), basename(path)) }
-      catch { failed = true }
-    }
-    return cached
-  }
-  load.encoded = () => {
-    if (cached) return Buffer.from(cached.bytes).toString('base64')
-    try { return readFileSync(path).toString('base64') } catch { return '' }
-  }
-  return load
-}
+export { deferredPhotoFile }
 
 export function agyTrailingError(id: string): string | undefined {
   if (!id) return

@@ -15,6 +15,7 @@ For upstream backend compatibility baselines and adaptation tracking, see [docs/
 
 ### Changed
 - Bottom status bar now splits left (path + context usage) and right (keybinding hints) without the 32% path cap; sidebar `ProjectFooter` wraps full long paths cleanly ([#3](https://github.com/DawalishiKale/agent-deck/issues/3)).
+- Adapted Codex adapter to `codex-cli 0.178.0`: negotiates `experimentalApi` with fallback, uses `deferImages: true` on history preview, lazily decodes replayed/local/generated images, formats new `ThreadItem` variants (`subAgentActivity`, `webSearch`, `imageView`, `sleep`, `collabAgentToolCall`, `contextCompaction`), and preserves access policy on `thread/fork` ([#5](https://github.com/DawalishiKale/agent-deck/issues/5)).
 
 ### Fixed
 - Fixed `/exit` alias on OpenCode tabs ([#1](https://github.com/DawalishiKale/agent-deck/issues/1)).

@@ -20,6 +20,7 @@ export class Rpc {
   private pending = new Map<number, Pending>()
   private closed = false
   private stderr = ''
+  experimentalApi = false
   onEvent = (_method: string, _params: Payload) => {}
   onRequest = (_method: string, _params: Payload): Payload | undefined => undefined
   onExit = (_error: Error) => {}
@@ -79,10 +80,18 @@ export class Rpc {
   init() { return this.initialized ??= this.initialize() }
   private async initialize() {
     const clientInfo = { name: 'agent-deck', version: pkg.version }
-    const result = await this.call('initialize', this.harness === 'codex' ? { clientInfo } :
-      { clientInfo, protocolVersion: 1, clientCapabilities: {} })
-    if (this.harness === 'codex') this.notify('initialized', {})
-    return result
+    if (this.harness === 'codex') {
+      let result: Payload
+      try {
+        result = await this.call('initialize', { clientInfo, capabilities: { experimentalApi: true } })
+        this.experimentalApi = true
+      } catch {
+        result = await this.call('initialize', { clientInfo })
+      }
+      this.notify('initialized', {})
+      return result
+    }
+    return this.call('initialize', { clientInfo, protocolVersion: 1, clientCapabilities: {} })
   }
 
   private end(error?: Error) {

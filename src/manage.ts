@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { codexAccess } from './adapters/codex'
 import { directory, type Entry } from './history'
 import { openCodeAPI } from './opencode-api'
 import { Rpc } from './rpc'
@@ -182,7 +183,9 @@ export async function branchBefore(tab: Session, index: number): Promise<Entry> 
     const rpc = new Rpc(harness, cwd)
     try {
       await rpc.init()
-      const result = await rpc.call('thread/fork', { threadId: state.id, lastTurnId: prompt.previousTurn, excludeTurns: true, cwd })
+      const result = await rpc.call('thread/fork', {
+        threadId: state.id, lastTurnId: prompt.previousTurn, excludeTurns: true, cwd, ...codexAccess,
+      })
       id = result.thread?.id
     } finally { rpc.close() }
   } else throw Error('这条提问没有可用的分支位置')

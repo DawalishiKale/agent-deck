@@ -1,6 +1,7 @@
+import { statSync } from 'node:fs'
 import { nativeCommands } from '../commands'
 import { oneLine } from '../history'
-import { fromBlock, imageBlock, type Photo } from '../images'
+import { deferredPhoto, deferredPhotoFile, fromBlock, imageBlock, type Photo } from '../images'
 import type { Payload, Rpc } from '../rpc'
 import type { Message, Setting } from '../session'
 import { runSideCLI, sidePrompt } from './side-question'
@@ -21,7 +22,9 @@ export class CodexAdapter implements HarnessAdapter {
   async connect(rpc: Rpc, replay?: Message[], preview?: AbortSignal) {
     const { state: s, cwd, active, emit } = this.ctx, resume = s.id
     if (resume && preview) {
-      void rpc.call('thread/items/list', { threadId: resume, limit: 16, sortDirection: 'desc' }).then(page => {
+      void rpc.call('thread/items/list', {
+        threadId: resume, limit: 16, sortDirection: 'desc', ...(rpc.experimentalApi ? { deferImages: true } : {}),
+      }).then(page => {
         if (preview.aborted || s.messages.length || !active(rpc)) return
         const rows: Message[] = []
         for (const { item } of page.data.reverse()) {
@@ -155,27 +158,64 @@ export class CodexAdapter implements HarnessAdapter {
     if (item.type === 'userMessage') {
       if (!history) return
       const images: Photo[] = []
+      const historyImages: NonNullable<Message['historyImages']> = []
       const text = item.content.map((c: Payload) => {
         if (c.type === 'image') {
+          const data = c.data ?? c.url
+          if (typeof data === 'string' && (c.data || data.startsWith('data:image/'))) {
+            historyImages.push(deferredPhoto(data)); return ''
+          }
+          if (c.imageRef) return '[图片]'
           const image = fromBlock(c)
           if (image) { images.push(image); return '' }
         }
+        if (c.type === 'localImage' && typeof c.path === 'string') {
+          try {
+            if (statSync(c.path).isFile()) { historyImages.push(deferredPhotoFile(c.path)); return '' }
+          } catch { /* missing local image */ }
+        }
         return c.text ?? `[${c.path ?? c.type}]`
       }).join('')
-      emit({ type: 'message', message: { kind: 'user', text, images, previousTurn, turnID } })
-    } else if (item.type === 'imageGeneration' && item.result) {
-      const image = fromBlock({ data: item.result })
-      if (image) emit({ type: 'message', message: { kind: 'assistant', text: '', images: [image] } })
+      emit({ type: 'message', message: {
+        kind: 'user', text, ...(images.length ? { images } : {}), ...(historyImages.length ? { historyImages } : {}), previousTurn, turnID,
+      } })
+    } else if (item.type === 'imageGeneration') {
+      if (item.result) {
+        if (history) emit({ type: 'message', message: { kind: 'assistant', text: '', historyImages: [deferredPhoto(item.result)] } })
+        else {
+          const image = fromBlock({ data: item.result })
+          if (image) emit({ type: 'message', message: { kind: 'assistant', text: '', images: [image] } })
+        }
+      } else if (typeof item.savedPath === 'string') {
+        try {
+          if (statSync(item.savedPath).isFile()) emit({ type: 'message', message: { kind: 'assistant', text: '', historyImages: [deferredPhotoFile(item.savedPath)] } })
+        } catch { /* missing generated image */ }
+      }
     } else if (item.type === 'agentMessage') {
       if (completed) emit({ type: 'text', kind: 'assistant', text: item.text, id: item.id, replace: true })
     } else if (item.type === 'plan') {
       if (completed && item.text) emit({ type: 'message', message: { kind: 'assistant', text: item.text } })
     } else if (item.type === 'reasoning') {
       if (completed && item.summary?.length) emit({ type: 'thought', text: item.summary.join('\n\n'), id: item.id })
-    } else if (item.type !== 'hookPrompt') {
+    } else if (item.type === 'contextCompaction') {
+      if (completed) emit({ type: 'message', message: { kind: 'info', text: '已压缩上下文' } })
+    } else if (item.type !== 'hookPrompt' && item.type !== 'enteredReviewMode' && item.type !== 'exitedReviewMode') {
       const files = item.changes ?? []
-      const title = item.command ? '$ ' + item.command : item.tool || item.name || (files.length ? 'Edit  ' + files.map((c: Payload) => c.path).join(', ') : item.type)
-      const detail = item.aggregatedOutput || files.map((c: Payload) => c.diff).join('\n')
+      let title: string
+      let detail = item.aggregatedOutput || files.map((c: Payload) => c.diff).join('\n')
+      if (item.command) title = '$ ' + item.command
+      else if (item.type === 'webSearch') title = item.query ? 'Search ' + item.query : 'webSearch'
+      else if (item.type === 'imageView') title = item.path ? 'View ' + item.path : 'imageView'
+      else if (item.type === 'sleep') title = Number.isFinite(item.durationMs) ? `Sleep ${Math.round(item.durationMs / 1000)}s` : 'sleep'
+      else if (item.type === 'subAgentActivity') {
+        title = `Subagent ${item.kind ?? 'activity'}${item.agentPath ? ' ' + item.agentPath : ''}${item.model ? ` (${item.model})` : ''}`
+      } else if (item.type === 'collabAgentToolCall') {
+        title = item.tool ? `Agent ${item.tool}` : 'collabAgentToolCall'
+        if (!detail && typeof item.prompt === 'string') detail = item.prompt
+      } else {
+        title = item.tool || item.name || (files.length ? 'Edit  ' + files.map((c: Payload) => c.path).join(', ') : item.type)
+        if (!detail && typeof item.output === 'string') detail = item.output
+      }
       emit({ type: 'tool', id: item.id, title, status: item.status || (completed ? 'completed' : 'in_progress'), detail })
     }
   }
