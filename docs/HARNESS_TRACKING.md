@@ -29,7 +29,10 @@ opencode --version
 
 # 2) 检查各上游的变更日志 / 协议定义
 agy changelog | head -n 60
-codex app-server generate-json-schema --out /tmp/codex-schema
+codex app-server generate-ts --out /tmp/codex-ts-protocol
+# 对比 Codex 两个版本之间 app-server 对外 TS 协议变动（替换版本号即可）：
+gh api repos/openai/codex/compare/rust-v0.177.3...rust-v0.178.0 \
+  --jq '.files[] | select(.filename | startswith("codex-rs/app-server-protocol/schema/typescript/")) | "\(.status) \(.filename)"'
 # OpenCode 可对照 GitHub Releases（https://github.com/anomalyco/opencode/releases）或升级 @opencode/client 版本
 ```
 
