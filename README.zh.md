@@ -91,7 +91,7 @@ deck --standalone             # 独立运行，关闭终端时结束本地任务
 | `Ctrl+X P` | 查看后端命令与扩展 |
 | `Ctrl+V` / `Ctrl+X I` | 粘贴图片或文本 / 放大预览附件图片 |
 | `Esc`（双击） | 任务运行中强制停止；输入为空时进入仅对话回退 |
-| `Ctrl+X D` / `Ctrl+Q` | 从后台服务分离 / 退出前端 |
+| `Ctrl+X D` / `Ctrl+C` / `Ctrl+D` / `Ctrl+Q` | 从后台服务分离 / 清空输入或空输入时退出前端 |
 
 ## 斜杠命令
 
@@ -101,13 +101,14 @@ deck --standalone             # 独立运行，关闭终端时结束本地任务
 - **项目与会话管理**：`/new-project [路径]`、`/remove-project`、`/delete-session`
 - **模型与显示**：`/model [名称]`、`/mode [模式]`、`/effort [强度]`、`/think [on|off]`、`/tools`、`/skills`、`/context`、`/compact`
 - **历史与旁路**：`/btw [问题]`、`/resume`、`/undo`、`/rewind [关键词]`、`/redo`、`/reload`
-- **额度与生命周期**：`/usage`、`/quota`、`/credits`、`/detach`、`/restart`、`/exit`
+- **额度与生命周期**：`/usage`、`/quota`、`/credits`、`/detach`、`/restart`、`/exit`、`/q`（或直接输入 `exit` / `quit` / `:q`）
 
 ## 环境变量
 
 | 环境变量 | 说明 |
 | --- | --- |
 | `AGENT_DECK_PROTECTED_DIRS` | 冒号分隔的额外受保护目录（禁止移入回收站，支持 `~/`），例如 `~/Workspace:~/dotfiles` |
+| `AGENT_DECK_SCROLL_SPEED` | 鼠标滚轮每格滚动行数（1–10，默认 `3`） |
 | `AGY_APP_DATA_DIR` | 自定义 AGY 数据目录（默认 `~/.gemini/antigravity-cli`） |
 | `XDG_RUNTIME_DIR` | 后台服务 Socket 与重启快照目录（Socket 默认回退到 `/tmp/agent-deck-<uid>`） |
 | `XDG_STATE_HOME` | 工作区快照与隐藏项目列表目录（默认 `~/.local/state/agent-deck`） |

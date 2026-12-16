@@ -50,6 +50,7 @@ export async function discoverCommands(harness: Harness, cwd: string, signal: Ab
 export const aliases: Record<string, string> = {
   sessions: 'session', projects: 'project', models: 'model', agent: 'mode', agents: 'mode',
   variant: 'effort', keybinds: 'shortcuts', help: 'commands', rewind: 'undo',
+  exit: 'quit', q: 'quit',
 }
 
 export function matchRank(name: string, query: string, description: string) {

@@ -91,7 +91,7 @@ deck --standalone             # Run without the background daemon (tasks stop on
 | `Ctrl+X P` | Backend commands & extensions |
 | `Ctrl+V` / `Ctrl+X I` | Paste image or text / preview attached image |
 | `Esc` (×2) | Stop active turn (when running) or chat-only rewind (when input is empty) |
-| `Ctrl+X D` / `Ctrl+Q` | Detach from background service / quit |
+| `Ctrl+X D` / `Ctrl+C` / `Ctrl+D` / `Ctrl+Q` | Detach from background service / clear input or quit on empty input |
 
 ## Slash Commands
 
@@ -101,13 +101,14 @@ Type `/` in the prompt editor for live completion:
 - **Project & session management**: `/new-project [path]`, `/remove-project`, `/delete-session`
 - **Model & display**: `/model [name]`, `/mode [mode]`, `/effort [level]`, `/think [on|off]`, `/tools`, `/skills`, `/context`, `/compact`
 - **History & recovery**: `/btw [question]`, `/resume`, `/undo`, `/rewind [query]`, `/redo`, `/reload`
-- **Quotas & lifecycle**: `/usage`, `/quota`, `/credits`, `/detach`, `/restart`, `/exit`
+- **Quotas & lifecycle**: `/usage`, `/quota`, `/credits`, `/detach`, `/restart`, `/exit`, `/q` (or type `exit` / `quit` / `:q`)
 
 ## Configuration
 
 | Environment Variable | Purpose |
 | --- | --- |
 | `AGENT_DECK_PROTECTED_DIRS` | Colon-separated list of additional directories blocked from project trashing (supports `~/`), e.g. `~/Workspace:~/dotfiles` |
+| `AGENT_DECK_SCROLL_SPEED` | Lines scrolled per mouse wheel notch (1–10, default `3`) |
 | `AGY_APP_DATA_DIR` | Override the default AGY data directory (`~/.gemini/antigravity-cli`) |
 | `XDG_RUNTIME_DIR` | Socket and restart snapshot location (defaults to `/tmp/agent-deck-<uid>` for the service socket) |
 | `XDG_STATE_HOME` | Persisted workspace and hidden project list (`~/.local/state/agent-deck`) |

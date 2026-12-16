@@ -1373,3 +1373,161 @@ test('AGY trailing ERROR_MESSAGE and abnormal ACP stopReason surface as error ro
     rmSync(cacheDir, { recursive: true, force: true })
   }
 })
+
+test('exit shortcuts (Ctrl+C, Ctrl+D) and commands (/exit, /q, bare exit) match OpenCode ergonomics', async () => {
+  const { openCodeAPI } = await import('../src/opencode-api')
+  void openCodeAPI
+  const send = spyOn(Session.prototype, 'send').mockResolvedValue(undefined)
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  try {
+    // 1. Ctrl+C clears non-empty draft without exiting; second Ctrl+C on empty input exits
+    const tab1 = new Session('opencode', '/tmp')
+    const ui1 = await testRender(() => <App cwd="/tmp" harness="opencode" workspace={{ tabs: [tab1], active: 0, sidebar: false }} />,
+      { width: 96, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+    const destroy1 = spyOn(ui1.renderer, 'destroy').mockImplementation(() => {})
+    try {
+      await ui1.renderOnce()
+      await ui1.mockInput.typeText('keep editing')
+      await ui1.renderOnce()
+      ui1.mockInput.pressKey('c', { ctrl: true })
+      await ui1.renderOnce()
+      expect(tab1.state.draft).toBe('')
+      expect(destroy1).not.toHaveBeenCalled()
+
+      ui1.mockInput.pressKey('c', { ctrl: true })
+      await ui1.renderOnce()
+      expect(destroy1).toHaveBeenCalledTimes(1)
+    } finally {
+      destroy1.mockRestore()
+      ui1.renderer.destroy()
+    }
+
+    // 2. Ctrl+D on empty input exits; /exit on OpenCode tab exits; bare :q exits without sending
+    for (const action of ['ctrl+d', '/exit', '/q', ':q'] as const) {
+      const tab = new Session('opencode', '/tmp')
+      const ui = await testRender(() => <App cwd="/tmp" harness="opencode" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+        { width: 96, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+      const destroy = spyOn(ui.renderer, 'destroy').mockImplementation(() => {})
+      try {
+        await ui.renderOnce()
+        if (action === 'ctrl+d') {
+          ui.mockInput.pressKey('d', { ctrl: true })
+        } else {
+          await ui.mockInput.typeText(action)
+          ui.mockInput.pressEnter()
+        }
+        await ui.renderOnce()
+        expect(destroy).toHaveBeenCalledTimes(1)
+        expect(send).not.toHaveBeenCalled()
+      } finally {
+        destroy.mockRestore()
+        ui.renderer.destroy()
+      }
+    }
+
+    // 3. Standalone mode with an active turn on another tab requires double Ctrl+C to confirm exit
+    const idleTab = new Session('agy', '/tmp')
+    const busyTab = new Session('agy', '/tmp')
+    busyTab.state.phase = '生成中'
+    const ui3 = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [idleTab, busyTab], active: 0, sidebar: false }} />,
+      { width: 96, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+    const destroy3 = spyOn(ui3.renderer, 'destroy').mockImplementation(() => {})
+    try {
+      await ui3.renderOnce()
+      ui3.mockInput.pressKey('c', { ctrl: true })
+      await ui3.renderOnce()
+      expect(destroy3).not.toHaveBeenCalled()
+      expect(ui3.captureCharFrame()).toContain('再按一次 Ctrl+C 退出')
+
+      ui3.mockInput.pressKey('c', { ctrl: true })
+      await ui3.renderOnce()
+      expect(destroy3).toHaveBeenCalledTimes(1)
+    } finally {
+      destroy3.mockRestore()
+      ui3.renderer.destroy()
+    }
+  } finally {
+    send.mockRestore()
+    commands.mockRestore()
+    refresh.mockRestore()
+  }
+})
+
+test('blurred prompt textarea refocuses on Tab or typing without losing the first character', async () => {
+  const tab = new Session('agy', '/tmp')
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+    { width: 96, height: 24, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    // Simulate focus loss caused by clicking outside the textarea
+    ui.renderer.currentFocusedRenderable?.blur()
+    expect(ui.renderer.currentFocusedRenderable).toBeNull()
+
+    ui.mockInput.pressTab()
+    await ui.renderOnce()
+    expect(ui.renderer.currentFocusedRenderable).not.toBeNull()
+
+    // Simulate losing focus again and directly typing a character
+    ui.renderer.currentFocusedRenderable?.blur()
+    expect(ui.renderer.currentFocusedRenderable).toBeNull()
+    await ui.mockInput.typeText('hello')
+    await ui.renderOnce()
+    expect(ui.renderer.currentFocusedRenderable).not.toBeNull()
+    expect(tab.state.draft).toBe('hello')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+  }
+})
+
+test('ProjectFooter wraps long paths cleanly, footer separates hints, and scrollboxes use multi-line wheel speed', async () => {
+  const { defaultScrollSpeed, wheelScroll } = await import('../src/view')
+  const prevSpeed = process.env.AGENT_DECK_SCROLL_SPEED
+  try {
+    delete process.env.AGENT_DECK_SCROLL_SPEED
+    expect(defaultScrollSpeed()).toBe(3)
+    expect(wheelScroll().tick()).toBe(3)
+
+    process.env.AGENT_DECK_SCROLL_SPEED = '5'
+    expect(defaultScrollSpeed()).toBe(5)
+    expect(wheelScroll().tick()).toBe(5)
+
+    process.env.AGENT_DECK_SCROLL_SPEED = '99'
+    expect(defaultScrollSpeed()).toBe(10)
+  } finally {
+    if (prevSpeed == null) delete process.env.AGENT_DECK_SCROLL_SPEED
+    else process.env.AGENT_DECK_SCROLL_SPEED = prevSpeed
+  }
+
+  const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'deck-longpath-'))
+  const deep = join(root, 'organization-workspace', 'very-long-repository-name', 'subpackage')
+  mkdirSync(deep, { recursive: true })
+  const tab = new Session('agy', deep)
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd={deep} harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: true }} />,
+    { width: 120, height: 28, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    const frame = ui.captureCharFrame()
+    // Full path appears wrapped across lines inside the right sidebar ProjectFooter without ellipsis truncation
+    const sidebarText = frame.split('\n').map(l => l.slice(-42).trim()).join('')
+    expect(sidebarText).toContain(deep)
+    // Footer hints are right-aligned separately from the path
+    const footerLine = frame.split('\n').find(l => l.includes('ctrl+p 命令')) ?? ''
+    expect(footerLine).toContain('ctrl+c 退出')
+    expect(footerLine.indexOf('ctrl+p 命令')).toBeGreaterThan(50)
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

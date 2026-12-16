@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import { For, Index, Show, createEffect, createMemo, createSignal, onMount, onCleanup } from 'solid-js'
 import { useRenderer, useTerminalDimensions } from '@opentui/solid'
-import { SyntaxStyle, type ScrollBoxRenderable, type TextareaRenderable } from '@opentui/core'
+import { SyntaxStyle, type ScrollAcceleration, type ScrollBoxRenderable, type TextareaRenderable } from '@opentui/core'
 import { oneLine, short } from './history'
 import { labels } from './rpc'
 import { localTime, type Quota } from './quota'
@@ -11,6 +11,15 @@ import type { Photo } from './images'
 export const bg = '#0a0a0a', panel = '#161616', soft = '#212121', fg = '#ededed', dim = '#929292'
 export const gold = '#efb684', mint = '#84dab4', red = '#fa8b88'
 export const accent = { codex: '#84dab4', agy: '#c5a2ff', opencode: '#83aaff' }
+
+export function defaultScrollSpeed() {
+  const raw = Number(process.env.AGENT_DECK_SCROLL_SPEED)
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(10, Math.round(raw)) : 3
+}
+
+export function wheelScroll(step = defaultScrollSpeed()): ScrollAcceleration {
+  return { tick: () => step, reset() {} }
+}
 
 export type ToolCategory = 'Ran' | 'Edited' | 'Read' | 'Tool'
 
@@ -342,7 +351,7 @@ export function Conversation(props: {
       </box>
     </Show>
     <scrollbox ref={scroll} flexGrow={1} flexBasis={0} stickyScroll stickyStart="bottom" scrollX={false}
-      contentOptions={{ paddingY: empty() ? 0 : 1, paddingRight: 1 }}>
+      scrollAcceleration={wheelScroll()} contentOptions={{ paddingY: empty() ? 0 : 1, paddingRight: 1 }}>
       <Show when={offset() > 0}>
         <text selectable={false} fg={gold} onMouseDown={e => { e.preventDefault(); e.stopPropagation(); renderer.clearSelection(); moveWindow(range().count + 48, range().end, offset()) }}>↑ 显示更早的消息 · 还有 {offset()} 条</text>
       </Show>
@@ -408,7 +417,7 @@ export function Conversation(props: {
               </Show>
             </box>
           }>
-            <scrollbox scrollX={false} height={btwMaxHeight()} marginTop={1}>
+            <scrollbox scrollX={false} scrollAcceleration={wheelScroll()} height={btwMaxHeight()} marginTop={1}>
               <Show when={!tab.btw.error} fallback={<text fg={red} wrapMode="word">{tab.btw.error}</text>}>
                 <markdown content={tab.btw.answer} syntaxStyle={style} fg={fg} conceal />
               </Show>
@@ -490,18 +499,10 @@ export function QuotaAge(props: { quota: Quota }) {
 }
 
 export function ProjectFooter(props: { cwd: string; width: number; project: () => void }) {
-  const path = createMemo(() => {
-    const full = short(props.cwd), width = props.width - 4
-    if (Bun.stringWidth(full) <= width) return full
-    let tail = ''
-    for (const ch of Array.from(full).reverse()) {
-      if (Bun.stringWidth('…' + ch + tail) > width) break
-      tail = ch + tail
-    }
-    const slash = tail.indexOf('/')
-    return '…' + (slash < 0 ? tail : tail.slice(slash))
-  })
-  return <text fg={dim} paddingX={2} height={1} flexShrink={0} wrapMode="none" onMouseDown={props.project}>{path()}</text>
+  const full = () => short(props.cwd)
+  return <box flexShrink={0} paddingX={2} marginBottom={1} onMouseDown={props.project}>
+    <text fg={dim} wrapMode="char">{full()}</text>
+  </box>
 }
 
 export function Sidebar(props: { tab: Session; width: number; sessions: () => void; quota: Quota; usage: () => void }) {
@@ -509,7 +510,7 @@ export function Sidebar(props: { tab: Session; width: number; sessions: () => vo
   const report = () => props.quota.snapshot()
   // Reserve space for padding, scrollbar, window, percentage and reset time.
   const barWidth = () => Math.max(1, props.width - 27)
-  return <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false} onMouseDown={e => e.preventDefault()}
+  return <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false} scrollAcceleration={wheelScroll()} onMouseDown={e => e.preventDefault()}
     contentOptions={{ paddingX: 2, paddingY: 1, gap: 1 }}>
     <box onMouseDown={props.sessions}>
       <text fg={fg}><b>Session</b></text><text fg={dim}>{s().title.slice(0, 90)}</text>

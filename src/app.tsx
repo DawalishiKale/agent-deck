@@ -97,8 +97,28 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   const rewindNotices = new WeakMap<Session, string>()
   let lastEscape: { tab: Session; time: number } | undefined
   let lastStopEscape: { tab: Session; time: number } | undefined
+  let lastExit: number | undefined
   let scopedProject = props.cwd
   let editor: TextareaRenderable, scroll: ScrollBoxRenderable
+  function refocusEditor() {
+    if (!menu() && !preview() && !confirm() && editor && !editor.isDestroyed && !editor.focused) {
+      editor.focus()
+    }
+  }
+  function requestExit(keyLabel: string) {
+    const busyStandalone = !service && tabs().some(t => t.state.phase || t.state.attaching)
+    if (busyStandalone) {
+      const time = performance.now()
+      if (lastExit && time - lastExit < 1800) {
+        renderer.destroy()
+        return
+      }
+      lastExit = time
+      notify(`独立模式有任务运行中，再按一次 ${keyLabel} 退出`)
+      return
+    }
+    renderer.destroy()
+  }
   let timer: ReturnType<typeof setTimeout>
   const notify = (text: string) => {
     clearTimeout(timer); setNotice(text); timer = setTimeout(() => setNotice(''), 3800)
@@ -207,7 +227,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   })
   createEffect(() => { if (current().state.unread) current().state.unread = false })
 
-  function dismiss() { setMenu(undefined); setQuery(''); setIndex(0) }
+  function dismiss() { setMenu(undefined); setQuery(''); setIndex(0); queueMicrotask(refocusEditor) }
   function show(type: Menu, initial = '') {
     batch(() => { setNotice(''); setLeader(false); setQuery(initial); setIndex(0); setMenu(type) })
   }
@@ -720,13 +740,13 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     for (let i = s.messages.length - 1; !image && i >= 0; i--) image = messagePhotos(s.messages[i])?.at(-1)
     if (image) setPreview(image); else notify('暂无图片')
   })
-  add('输入', 'clear-input', '清空输入', 'ctrl+c', clearDraft)
+  add('输入', 'clear-input', '清空输入 / 空输入退出', 'ctrl+c', clearDraft)
   add('输入', 'steer', '强行注入 / 立即插话（steer）', 'ctrl+return', arg => steerNow(arg))
   add('输入', 'stop', '停止当前任务', 'esc esc', () => current().stop())
   add('应用', 'commands', '打开命令面板', 'ctrl+p', () => show('commands'))
   add('应用', 'restart', '重启 Agent Deck 并恢复标签页', '', restart)
   if (service) add('应用', 'detach', '保留后台任务，暂离 Deck', 'ctrl+x d', () => renderer.destroy())
-  add('应用', 'quit', '退出 Agent Deck', 'ctrl+x q,ctrl+q', () => renderer.destroy())
+  add('应用', 'quit', '退出 Agent Deck', 'ctrl+x q,ctrl+q', () => requestExit('Ctrl+Q'))
   const commands = new Map(actions.map(a => [a.name, a]))
   const bindings = new Map(actions.flatMap(a => a.keys.map(key => [key, a] as const)))
   const available = (a: Action) => (a.name !== 'credits' || current().harness === 'agy') &&
@@ -734,7 +754,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     (a.name !== 'compact' || current().capabilities.compact) && (a.name !== 'thinking' || !!current().capabilities.thinking) &&
     (current().capabilities.mode || (a.name !== 'mode' && a.name !== 'cycle-agent'))
   const commandAliases = createMemo<Record<string, string>>(() => current().harness === 'opencode' ? aliases : {
-    ...aliases, quota: 'usage', resume: 'session', exit: 'quit', skills: 'plugins', think: 'thinking', context: 'status',
+    ...aliases, quota: 'usage', resume: 'session', skills: 'plugins', think: 'thinking', context: 'status',
   })
   const canonical = (name: string) => Object.hasOwn(commandAliases(), name) ? commandAliases()[name] : name
   const nativePrefix = (tab: Session, name: string) => tab.capabilities.commandPrefix + name
@@ -787,6 +807,11 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     const text = raw.trim()
     if (submitSide(text)) return
     if (!text && !current().state.images.length) return
+    if (!current().state.images.length && (text === 'exit' || text === 'quit' || text === ':q')) {
+      editor.clear()
+      requestExit('Enter')
+      return
+    }
     const match = /^\/(\S*)[ \t]*([^\n]*)$/.exec(text)
     if (match) {
       const name = canonical(match[1])
@@ -1142,12 +1167,20 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
           tab.stop()
         }
       }
-      else if (key.ctrl) clearDraft()
+      else if (key.ctrl) {
+        if (editor.plainText || current().state.images.length) clearDraft()
+        else requestExit('Ctrl+C')
+      }
       else if (!editor.plainText && !current().state.images.length && !current().state.attaching) {
         const time = performance.now()
         if (previousEscape?.tab === current() && time - previousEscape.time < 550) undo('')
         else lastEscape = { tab: current(), time }
       }
+    } else if (chord === 'ctrl+d') {
+      if (!editor.plainText && !current().state.images.length && !current().state.attaching) requestExit('Ctrl+D')
+      else return
+    } else if (chord === 'tab' && editor && !editor.isDestroyed && !editor.focused) {
+      editor.focus()
     } else if (chord === 'backspace' && !editor.plainText && current().state.images.length) current().state.images.pop()
     else if (chord === 'up' && (!editor.plainText || promptHistory.has(current()))) recall(-1)
     else if (chord === 'down' && promptHistory.has(current())) recall(1)
@@ -1155,7 +1188,17 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     else if (chord === 'end' && !editor.plainText) reveal('bottom')
     else if (chord === 'alt+m' && current().harness === 'agy') steerNow()
     else if (bindings.has(chord)) bindings.get(chord)!.run('')
-    else { if (!key.ctrl && !key.meta) promptHistory.delete(current()); return }
+    else {
+      if (editor && !editor.isDestroyed && !editor.focused && !key.ctrl && !key.meta && key.sequence && key.sequence.length === 1 && key.sequence >= ' ') {
+        editor.focus()
+        editor.insertText(key.sequence)
+        promptHistory.delete(current())
+        key.preventDefault(); key.stopPropagation()
+        return
+      }
+      if (!key.ctrl && !key.meta) promptHistory.delete(current())
+      return
+    }
     key.preventDefault(); key.stopPropagation()
   })
 
@@ -1183,8 +1226,9 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     if (suggestions().length) return '↑↓ 选择   tab 补全   enter 确认   esc 收起'
     if (current().state.attaching) return '正在读取剪贴板或图片…'
     if (current().state.images.length) return '点击图片放大   × 移除   ctrl+v 添加'
-    if (size().width < 48) return 'ctrl+p 命令   f1 快捷键'
-    return 'ctrl+p 命令   ctrl+v 粘贴   f1 快捷键'
+    if (size().width < 48) return 'ctrl+p 命令   ctrl+c 退出'
+    if (size().width < 88) return 'ctrl+p 命令   f1 快捷键   ctrl+c 退出'
+    return 'ctrl+p 命令   ctrl+v 粘贴   f1 快捷键   ctrl+c 退出'
   }
   const catalogStatus = () => {
     revision()
@@ -1208,7 +1252,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     const status = sync || (!rows().length ? '没有匹配项' : '')
     return `${sourceLabel(source())}  shift+tab 筛选${status ? '  ' + status : ''}${project}`
   }
-  return <box width="100%" height="100%" backgroundColor={bg}>
+  return <box width="100%" height="100%" backgroundColor={bg} onMouseUp={() => queueMicrotask(() => { if (!renderer.hasSelection) refocusEditor() })}>
     <box flexDirection="row" backgroundColor={panel} height={1} flexShrink={0} onMouseScroll={e => next(e.scroll?.direction === 'up' ? -1 : 1)}>
       <For each={tabs().slice(from(), from() + nTabs())}>{t =>
         <box onMouseDown={() => focus(t)} width={Math.min(32, size().width - 5)} maxWidth={Math.max(10, Math.floor((size().width-5) / Math.min(nTabs(), tabs().length)))}
@@ -1235,14 +1279,23 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       }</Show>
     </box>
     <box height={1} marginBottom={1} paddingX={2} gap={2} flexDirection="row" overflow="hidden">
-      <Show when={current().state.phase === '生成中'}>
-        <text fg={gold} wrapMode="none" truncate>{generationStatus()}</text>
+      <Show when={leader() || notice()} fallback={
+        <>
+          <Show when={current().state.phase === '生成中'}>
+            <text fg={gold} flexShrink={1} wrapMode="none" truncate>{generationStatus()}</text>
+          </Show>
+          <Show when={current().state.phase !== '生成中' && size().width >= 48}>
+            <text fg={dim} flexShrink={1} wrapMode="none" truncate onMouseDown={() => browse()}>{short(current().cwd)}</text>
+          </Show>
+          <Show when={size().width >= 72 && current().state.usage}>
+            <text fg={dim} flexShrink={0} wrapMode="none">{current().state.usage}</text>
+          </Show>
+          <box flexGrow={1} minWidth={1} />
+          <text fg={dim} flexShrink={0} onMouseDown={() => show('commands')} wrapMode="none">{hints()}</text>
+        </>
+      }>
+        <text fg={gold} flexGrow={1} flexShrink={1} onMouseDown={() => show('commands')} wrapMode="none" truncate>{leader() ? hints() : notice()}</text>
       </Show>
-      <Show when={current().state.phase !== '生成中' && size().width >= 48 && !notice() && !leader()}>
-        <text fg={dim} maxWidth="32%" truncate wrapMode="none" onMouseDown={() => browse()}>{short(current().cwd)}</text>
-      </Show>
-      <Show when={size().width >= 72 && !notice() && !leader() && current().state.usage}><text fg={dim}>{current().state.usage}</text></Show>
-      <text fg={leader() || notice() ? gold : dim} flexShrink={1} onMouseDown={() => show('commands')} wrapMode="none" truncate>{leader() ? hints() : notice() || hints()}</text>
     </box>
     <Show when={menu()} keyed>{type =>
       <Palette placeholder={type === 'session' ? `搜索会话 · ${scope() ? short(scope()) : '全部项目'}` : type === 'find' && !fullText() ? '搜索我的提问' : type === 'usage' ? `${labels[current().harness]} · 账户剩余额度` : titles[type]}

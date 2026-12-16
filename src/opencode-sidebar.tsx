@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'so
 import { OpenCodePanels, quotaPanel, type Line, type Panel, type Panels } from './opencode-panels'
 import type { Quota } from './quota'
 import type { Session } from './session'
-import { dim, fg, gold, mint, red, QuotaAge } from './view'
+import { dim, fg, gold, mint, red, QuotaAge, wheelScroll } from './view'
 
 function Entry(props: { line: Line }) {
   const line = props.line
@@ -61,7 +61,7 @@ export function OpenCodeSidebar(props: { tab: Session; sessions: () => void; quo
     void Promise.resolve().then(() => { if (!controller.signal.aborted) return refresh() })
     onCleanup(() => controller.abort())
   })
-  return <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false} onMouseDown={event => event.preventDefault()}
+  return <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollX={false} scrollAcceleration={wheelScroll()} onMouseDown={event => event.preventDefault()}
     contentOptions={{ paddingX: 3, paddingY: 1, gap: 1 }}>
     <text fg={fg} wrapMode="word" onMouseDown={props.sessions}><b>{s.title}</b></text>
     <Show when={status()}><text fg={dim}>{status()}</text></Show>
