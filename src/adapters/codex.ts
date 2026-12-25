@@ -2,7 +2,7 @@ import { statSync } from 'node:fs'
 import { nativeCommands } from '../commands'
 import { oneLine } from '../history'
 import { deferredPhoto, deferredPhotoFile, fromBlock, imageBlock, type Photo } from '../images'
-import type { Payload, Rpc } from '../rpc'
+import { Rpc, type Payload } from '../rpc'
 import type { Message, Setting } from '../session'
 import { runSideCLI, sidePrompt } from './side-question'
 import { choices, type AdapterContext, type HarnessAdapter, type Input, type SteerResult } from './types'
@@ -93,6 +93,21 @@ export class CodexAdapter implements HarnessAdapter {
   async select(_rpc: Rpc, kind: Setting, value: string) {
     const s = this.ctx.state
     if (kind === 'model' && value !== s.model) s.effort = this.efforts(value)
+  }
+  async rename(rpc: Rpc | undefined, title: string) {
+    const id = this.ctx.state.id
+    if (id) {
+      if (rpc && this.ctx.active(rpc)) {
+        await rpc.call('thread/name/set', { threadId: id, name: title })
+      } else {
+        const temp = new Rpc('codex', this.ctx.cwd)
+        try {
+          await temp.init()
+          await temp.call('thread/name/set', { threadId: id, name: title })
+        } finally { temp.close() }
+      }
+    }
+    this.ctx.state.title = title
   }
   private input({ text, images }: Input) {
     const skill = text.startsWith('$') && this.ctx.state.commands.find(c => '$' + c.name === text.split(/\s/, 1)[0])

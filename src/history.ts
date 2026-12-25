@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { readdirSync, statSync, type Dirent } from 'node:fs'
+import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
 import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Rpc, type Harness, type Payload } from './rpc'
@@ -135,6 +135,31 @@ export async function readLibrary(): Promise<Library> {
 }
 export const saveLibrary = (data: Library) => save(libraryFile(), data)
 
+const titlesFile = () => join(dirname(hiddenFile()), 'session-titles.json')
+export async function readTitleOverrides(): Promise<Record<string, string>> {
+  const data = JSON.parse(await readFile(titlesFile(), 'utf8').catch(() => '{}'))
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(data)) if (typeof v === 'string' && v.trim()) out[k] = v
+  return out
+}
+export function readTitleOverrideSync(harness: Harness, id: string): string | undefined {
+  if (!id) return
+  try {
+    const data = JSON.parse(readFileSync(titlesFile(), 'utf8'))
+    const value = data?.[`${harness}:${id}`]
+    return typeof value === 'string' && value.trim() ? value : undefined
+  } catch { return }
+}
+export async function saveTitleOverride(harness: Harness, id: string, title: string) {
+  if (!id) return
+  const clean = oneLine(title).slice(0, 180)
+  if (!clean) return
+  const current = await readTitleOverrides()
+  current[`${harness}:${id}`] = clean
+  await save(titlesFile(), current)
+}
+
 const previewPath = (id: string) => join(cacheDir(), 'agy', encodeURIComponent(id) + '.json')
 export async function agyPreview(id: string, cwd: string): Promise<Message[]> {
   const saved = JSON.parse(await readFile(previewPath(id), 'utf8'))
@@ -224,11 +249,20 @@ export class Catalog {
     if (controller.signal.aborted) return
     if (this.service) {
       const rows = await this.service.call('list', { cwd, harness: this.harness })
-      if (!controller.signal.aborted) { this.entries = rows; this.lastSync = Date.now() }
+      if (!controller.signal.aborted) { this.entries = await this.applyOverrides(rows); this.lastSync = Date.now() }
       return
     }
     await this.list(cwd, controller.signal)
     if (cache) await save(file, this.entries).catch(() => {})
+  }
+
+  private async applyOverrides(rows: Entry[]) {
+    if (this.harness !== 'agy' || !rows.length) return rows
+    const overrides = await readTitleOverrides().catch(() => ({} as Record<string, string>))
+    return rows.map(r => {
+      const custom = overrides[`${r.harness}:${r.id}`]
+      return custom ? { ...r, title: custom } : r
+    })
   }
 
   private async pages(cwd: string, signal: AbortSignal) {
@@ -269,8 +303,20 @@ export class Catalog {
       if (cursor && seen.has(cursor)) break
       if (cursor) seen.add(cursor)
     } while (cursor)
-    this.entries = [...rows.values()]
+    this.entries = await this.applyOverrides([...rows.values()])
     this.lastSync = Date.now()
+  }
+
+  renameEntry(id: string, title: string) {
+    if (!id || !title) return
+    const clean = oneLine(title).slice(0, 180)
+    let updated = false
+    this.entries = this.entries.map(e => {
+      if (e.id !== id) return e
+      updated = true
+      return { ...e, title: clean }
+    })
+    if (updated) this.changed()
   }
 
   // Transfer ownership once: list and load share a handshake, never two live tabs.

@@ -241,14 +241,17 @@ function Photos(props: { images?: Photo[]; preview: (image: Photo) => void; remo
   </Show>
 }
 
+export type Suggestion = { name: string; detail: string; local: boolean; prefix?: '/' | '@' }
+
 export function Conversation(props: {
   tab: Session; focused: boolean; submit: (text: string) => void
   preview: (image: Photo) => void
-  suggestions: { name: string; detail: string; local: boolean }[]; selected: number; completionStatus: string
+  suggestions: Suggestion[]; selected: number; completionStatus: string
   accept: (index: number) => void; move: (step: number) => void
   bind: (editor: TextareaRenderable, scroll: ScrollBoxRenderable, reveal: (index: number | 'back' | 'bottom') => void) => void
   choose: () => void; history: () => void; project: () => void
   copySide: () => void
+  onCursor?: (index: number) => void
   spinner?: string
 }) {
   const tab = props.tab, s = tab.state, color = accent[tab.harness]
@@ -295,7 +298,15 @@ export function Conversation(props: {
   })
   const thumbnailHeight = () => size().height < 24 || s.images.length > 3 ? 1 : 4
   const capacity = () => Math.max(1, Math.min(10, size().height - lines() - 9 - (s.images.length ? thumbnailHeight() + 2 : 0)))
-  const column = () => Math.max(12, Math.min(22, Math.floor((editor?.width || size().width) * 0.4)))
+  const isMention = () => props.suggestions[0]?.prefix === '@'
+  const column = () => isMention()
+    ? Math.max(18, Math.min(48, Math.floor((editor?.width || size().width) * 0.6)))
+    : Math.max(12, Math.min(22, Math.floor((editor?.width || size().width) * 0.4)))
+  const syncCursor = () => {
+    if (!editor || editor.isDestroyed) return
+    const idx = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
+    props.onCursor?.(idx)
+  }
   const resize = () => {
     if (!editor || editor.isDestroyed) return
     const total = Math.max(1, editor.editorView.getTotalVirtualLineCount())
@@ -332,9 +343,10 @@ export function Conversation(props: {
       moveWindow(36, until < s.messages.length ? until : 0, index)
     })
     if (s.draft) {
-      editor.cursorOffset = Bun.stringWidth(s.draft) + s.draft.split('\n').length - 1
+      editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(s.draft.length)
       resize()
     }
+    syncCursor()
     if (tab.scrollTop != null) scroll.scrollTo(tab.scrollTop)
   })
   onCleanup(() => style.destroy())
@@ -435,8 +447,8 @@ export function Conversation(props: {
               const active = () => index + first() === props.selected
               return <box flexDirection="row" height={1} paddingX={1} gap={1} overflow="hidden"
                 backgroundColor={active() ? '#24354b' : soft} onMouseDown={() => props.accept(index + first())}>
-                <text fg={fg} width={column()} wrapMode="none" truncate>{`/${item().name}`}</text>
-                <text fg={active() ? fg : dim} flexGrow={1} flexBasis={0} wrapMode="none">{item().detail}</text>
+                <text selectable={false} fg={fg} width={column()} wrapMode="none" truncate>{`${item().prefix ?? '/'}${item().name}`}</text>
+                <text selectable={false} fg={active() ? fg : dim} flexGrow={1} flexBasis={0} wrapMode="none" truncate>{item().detail}</text>
               </box>
             }}</Index>
             <Show when={props.completionStatus}><text fg={dim} paddingLeft={1}>{props.completionStatus}</text></Show>
@@ -465,7 +477,8 @@ export function Conversation(props: {
               if (!editor || editor.isDestroyed) return
               s.draft = editor.plainText
               resize()
-            }} onSubmit={() => props.submit(editor.plainText)} />
+              syncCursor()
+            }} onCursorChange={syncCursor} onSubmit={() => props.submit(editor.plainText)} />
           <box flexDirection="row" height={1} marginTop={1} overflow="hidden">
             <text fg={color} onMouseDown={props.choose}>{s.modes.find(m => m.id === s.mode)?.name || s.mode || labels[tab.harness]}</text>
             <text fg={fg} flexShrink={1} wrapMode="none">{`  ${s.models.find(m => m.id === s.model)?.name || s.model || '默认模型'}`}</text>
@@ -505,7 +518,7 @@ export function ProjectFooter(props: { cwd: string; width: number; project: () =
   </box>
 }
 
-export function Sidebar(props: { tab: Session; width: number; sessions: () => void; quota: Quota; usage: () => void }) {
+export function Sidebar(props: { tab: Session; width: number; sessions: () => void; quota: Quota; usage: () => void; refreshQuota?: () => void }) {
   const s = () => props.tab.state
   const report = () => props.quota.snapshot()
   // Reserve space for padding, scrollbar, window, percentage and reset time.
@@ -518,7 +531,12 @@ export function Sidebar(props: { tab: Session; width: number; sessions: () => vo
     </box>
     <Show when={s().usage}><box><text fg={fg}><b>Context</b></text><text fg={dim}>{s().usage}</text></box></Show>
     <box flexShrink={0} onMouseDown={props.usage}>
-      <box flexDirection="row"><text fg={fg} flexGrow={1}><b>Quota left</b></text><QuotaAge quota={props.quota} /></box>
+      <box flexDirection="row">
+        <text fg={fg} flexGrow={1}><b>Quota left</b></text>
+        <box onMouseDown={e => { if (props.refreshQuota) { e.preventDefault(); e.stopPropagation(); props.refreshQuota() } }}>
+          <QuotaAge quota={props.quota} />
+        </box>
+      </box>
       <For each={report().limits}>{(w, i) => {
         const filled = () => Math.round(w.remaining * barWidth() / 100)
         const color = w.remaining <= 10 ? red : w.remaining <= 25 ? gold : mint
@@ -534,7 +552,9 @@ export function Sidebar(props: { tab: Session; width: number; sessions: () => vo
         </>
       }}</For>
       <Show when={report().note}><text fg={dim}>{report().note}</text></Show>
-      <Show when={report().error}><text fg={gold}>{report().error}</text></Show>
+      <Show when={report().error}>
+        <text fg={gold} onMouseDown={e => { if (props.refreshQuota) { e.preventDefault(); e.stopPropagation(); props.refreshQuota() } }}>{report().error}</text>
+      </Show>
     </box>
     <Show when={s().todos.length}><box><text fg={fg}><b>Todo</b></text><For each={s().todos}>{line => <text fg={dim}>{line}</text>}</For></box></Show>
     <For each={Object.keys(s().panels)}>{name => {

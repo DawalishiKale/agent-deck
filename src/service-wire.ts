@@ -20,7 +20,7 @@ export function endpoint() {
 }
 
 export type Target = { key: string; harness: Harness; cwd: string; id: string; title: string }
-export type Operation = 'resume' | 'reload' | 'send' | 'enqueue' | 'steer' | 'steerQueued' | 'unqueue' | 'stop' | 'options' | 'select' | 'compact' | 'rewind' | 'redo' | 'loadCommands'
+export type Operation = 'resume' | 'reload' | 'send' | 'enqueue' | 'steer' | 'steerQueued' | 'unqueue' | 'stop' | 'options' | 'select' | 'compact' | 'rewind' | 'redo' | 'loadCommands' | 'rename'
 export type Command = Operation | 'status' | 'shutdown' | 'release' | 'list' | 'delete' | 'quota'
 export type Request = { seq: number; command: Command; target?: Target; data: Payload }
 

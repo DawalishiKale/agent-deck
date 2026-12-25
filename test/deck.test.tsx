@@ -806,7 +806,7 @@ test('silent turn reports tool-wait hint and clears it when live activity resume
   }
 })
 
-test('AGY transcript external update auto-reloads idle tab and flags active tab for /reload', async () => {
+test('AGY transcript watcher auto-reloads idle tab without falsely flagging active turns (#11)', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
@@ -850,15 +850,28 @@ test('AGY transcript external update auto-reloads idle tab and flags active tab 
     await Bun.sleep(20)
     expect(loads).toBe(2)
 
-    // External native agy appends while deck tab is stuck generating -> shows /reload hint
+    // Active turn writing its own transcript after >3s silence must NOT trigger false 外部已更新
     const pending = tab.send('still waiting')
     await Bun.sleep(5)
     Object.assign(tab, { lastActivityAt: Date.now() - 10_000 })
-    writeFileSync(logFile, '{"step":1}\n{"step":2}\n{"step":3,"from":"native-agy"}\n')
+    writeFileSync(logFile, '{"step":1}\n{"step":2}\n{"type":"ASSISTANT_MESSAGE","text":"working"}\n')
     tab.handleTranscriptChange()
-    expect(tab.state.phaseHint).toBe('外部已更新 · /reload 同步')
+    expect(tab.state.phaseHint).toBe('')
 
-    // /reload forces reconnect and clears hint even while generating
+    // Stall check still reports silent wait cleanly
+    Object.assign(tab, { lastActivityAt: Date.now() - 70_000 })
+    tab.checkStale()
+    expect(tab.state.phaseHint).toContain('静默等待中')
+
+    // Upstream retry error in transcript surfaces concise retry hint, then clears when ACP resumes
+    writeFileSync(logFile, '{"step":1}\n{"type":"ERROR_MESSAGE","error":"429 RESOURCE_EXHAUSTED retrying"}\n')
+    tab.handleTranscriptChange()
+    expect(tab.state.phaseHint).toContain('上游重试中')
+
+    tab.event('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'back' } } })
+    expect(tab.state.phaseHint).toBe('')
+
+    // /reload still forces reconnect and clears active state
     await tab.reload()
     expect(loads).toBe(3)
     expect(tab.state.phase).toBe('')
@@ -1529,5 +1542,274 @@ test('ProjectFooter wraps long paths cleanly, footer separates hints, and scroll
     commands.mockRestore()
     refresh.mockRestore()
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Quota differentiates timeouts, retries with backoff, and allows immediate manual retry (#10)', async () => {
+  let calls = 0
+  const quota = new Quota('agy', async (_src, _cwd, signal) => {
+    calls++
+    if (calls === 1) {
+      return { limits: [{ group: 'Gemini', window: '5h', remaining: 80 }], updated: Date.now() }
+    }
+    if (calls === 2) {
+      await new Promise((_r, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(Error('timed out'), { name: 'TimeoutError' })), { once: true })
+      })
+    }
+    return { limits: [{ group: 'Gemini', window: '5h', remaining: 75 }], updated: Date.now() }
+  }, { timeoutMs: 25, retryDelays: [20] })
+
+  try {
+    await quota.refresh('/tmp', 'manual')
+    expect(quota.snapshot().limits[0].remaining).toBe(80)
+    expect(quota.snapshot().error).toBeUndefined()
+
+    // Second manual refresh times out -> shows timeout text and schedules automatic retry
+    await quota.refresh('/tmp', 'manual')
+    expect(quota.snapshot().error).toBe('刷新超时 · 点此重试')
+    expect(quota.snapshot().limits[0].remaining).toBe(80)
+
+    // Backoff retry recovers automatically
+    await Bun.sleep(60)
+    expect(calls).toBe(3)
+    expect(quota.snapshot().error).toBeUndefined()
+    expect(quota.snapshot().limits[0].remaining).toBe(75)
+  } finally {
+    quota.close()
+  }
+})
+
+test('Tab bar shows active accent indicator and clickable close buttons (#8)', async () => {
+  const t1 = new Session('agy', '/tmp')
+  const t2 = new Session('codex', '/tmp')
+  const t3 = new Session('opencode', '/tmp')
+  t1.state.title = 'First Tab'
+  t2.state.title = 'Second Tab'
+  t3.state.title = 'Third Tab'
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [t1, t2, t3], active: 0, sidebar: false }} />,
+    { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    const firstLine = () => ui.captureCharFrame().split('\n')[0] ?? ''
+    expect(firstLine()).toContain('▎1 AGY')
+    expect(firstLine()).toContain('×')
+
+    // Click × on background tab #2 (Second Tab) -> closes tab #2 while staying on tab #1
+    const line1 = firstLine()
+    const secondCloseX = line1.indexOf('×', line1.indexOf('Second Tab'))
+    expect(secondCloseX).toBeGreaterThan(0)
+    await ui.mockMouse.click(secondCloseX, 0)
+    await ui.renderOnce()
+    expect(firstLine()).toContain('First Tab')
+    expect(firstLine()).not.toContain('Second Tab')
+    expect(firstLine()).toContain('Third Tab')
+
+    // Mark active tab #1 busy -> clicking its × is blocked
+    t1.state.phase = '生成中'
+    await ui.renderOnce()
+    const lineBusy = firstLine()
+    const firstCloseX = lineBusy.indexOf('×', lineBusy.indexOf('First Tab'))
+    await ui.mockMouse.click(firstCloseX, 0)
+    await ui.renderOnce()
+    expect(firstLine()).toContain('First Tab')
+    expect(ui.captureCharFrame()).toContain('请等待当前操作结束或双击 Esc 停止任务')
+
+    // Clear phase, close tab #1 and then close the final tab -> replaces with a fresh tab
+    t1.state.phase = ''
+    await ui.renderOnce()
+    await ui.mockMouse.click(firstCloseX, 0)
+    await ui.renderOnce()
+    expect(firstLine()).not.toContain('First Tab')
+    expect(firstLine()).toContain('Third Tab')
+
+    const lastLine = firstLine()
+    const lastCloseX = lastLine.indexOf('×', lastLine.indexOf('Third Tab'))
+    await ui.mockMouse.click(lastCloseX, 0)
+    await ui.renderOnce()
+    expect(firstLine()).not.toContain('Third Tab')
+    expect(firstLine()).toContain('▎1 ')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+  }
+})
+
+test('Session rename works across OpenCode, Codex, and AGY Ctrl+R with title override persistence (#6)', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { readTitleOverrideSync } = await import('../src/history')
+
+  // OpenCode calls PATCH /api/session/:id
+  const ocCalls: { path: string; body?: Payload; method?: string }[] = []
+  const apiSpy = spyOn(openCode, 'openCodeAPI').mockResolvedValue(async (path: string, body?: Payload, method?: string) => {
+    ocCalls.push({ path, body, method })
+    return { id: 'oc-1', title: body?.title }
+  })
+  try {
+    const oc = new Session('opencode', '/tmp')
+    oc.state.id = 'oc-1'
+    await oc.rename('Renamed OpenCode')
+    expect(oc.state.title).toBe('Renamed OpenCode')
+    expect(ocCalls[0]).toEqual({ path: 'session/oc-1', body: { title: 'Renamed OpenCode' }, method: 'PATCH' })
+    oc.close()
+  } finally {
+    apiSpy.mockRestore()
+  }
+
+  // Codex calls thread/name/set
+  const codexCalls: Payload[] = []
+  const codex = new Session('codex', '/tmp')
+  codex.state.id = 'thr-1'
+  Object.assign(codex, {
+    connected: true,
+    rpc: {
+      call: async (method: string, params: Payload) => { codexCalls.push({ method, ...params }); return {} },
+      close() {},
+    },
+  })
+  await codex.rename('Renamed Codex')
+  expect(codex.state.title).toBe('Renamed Codex')
+  expect(codexCalls[0]).toEqual({ method: 'thread/name/set', threadId: 'thr-1', name: 'Renamed Codex' })
+  codex.close()
+
+  // AGY Ctrl+R modal updates title and persists local title override
+  const stateRoot = mkdtempSync(join(tmpdir(), 'deck-rename-state-'))
+  const prevState = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = stateRoot
+  const agy = new Session('agy', '/tmp')
+  agy.state.id = 'agy-rename-1'
+  agy.state.title = 'Old AGY'
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [agy], active: 0, sidebar: false }} />,
+    { width: 100, height: 24, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    ui.mockInput.pressKey('r', { ctrl: true })
+    await ui.renderOnce()
+    expect(ui.captureCharFrame()).toContain('重命名为：Old AGY')
+    ui.mockInput.pressKey('u', { ctrl: true })
+    await ui.mockInput.typeText('New AGY Title')
+    ui.mockInput.pressEnter()
+    await Bun.sleep(20)
+    await ui.renderOnce()
+    expect(agy.state.title).toBe('New AGY Title')
+    expect(readTitleOverrideSync('agy', 'agy-rename-1')).toBe('New AGY Title')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    if (prevState == null) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = prevState
+    rmSync(stateRoot, { recursive: true, force: true })
+  }
+})
+
+test('/mcp slash completion and viewer work on AGY local inventory and Codex/OpenCode (#7)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { inspectMcp } = await import('../src/mcp')
+
+  const root = mkdtempSync(join(tmpdir(), 'deck-mcp-'))
+  const prevAgy = process.env.AGY_APP_DATA_DIR
+  process.env.AGY_APP_DATA_DIR = root
+  const srvDir = join(root, 'mcp', 'browsermcp')
+  mkdirSync(srvDir, { recursive: true })
+  writeFileSync(join(srvDir, 'browser.json'), '{}')
+  writeFileSync(join(srvDir, 'screenshot.json'), '{}')
+  writeFileSync(join(srvDir, 'instructions.md'), '# guide')
+
+  const agy = new Session('agy', '/tmp')
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [agy], active: 0, sidebar: false }} />,
+    { width: 110, height: 26, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    await ui.mockInput.typeText('/mc')
+    await ui.renderOnce()
+    expect(ui.captureCharFrame()).toContain('/mcp')
+    expect(ui.captureCharFrame()).toContain('查看 MCP 服务器')
+
+    // Run /mcp to open the viewer modal
+    await ui.mockInput.typeText('p')
+    ui.mockInput.pressEnter()
+    await Bun.sleep(30)
+    await ui.renderOnce()
+    const frame = ui.captureCharFrame()
+    expect(frame).toContain('MCP 服务器')
+    expect(frame).toContain('browsermcp')
+    expect(frame).toContain('2 工具 · 含说明')
+    expect(frame).toContain('browser, screenshot')
+    expect(frame).toContain('Enter 刷新')
+    expect(frame).toContain('Esc 返回')
+
+    // Verify Codex cached panel reuse
+    const codex = new Session('codex', '/tmp')
+    codex.state.panels = { MCP: ['github · 12 tools'] }
+    const codexReport = await inspectMcp(codex, new AbortController().signal)
+    expect(codexReport.items).toEqual([{ name: 'github', status: '12 tools' }])
+    codex.close()
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    if (prevAgy == null) delete process.env.AGY_APP_DATA_DIR
+    else process.env.AGY_APP_DATA_DIR = prevAgy
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('@ mention autocompletes workspace files mid-prompt and ignores email addresses (#9)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { activeMention, applyMention, listWorkspaceEntries, rankMentions } = await import('../src/mentions')
+
+  // Unit assertions
+  expect(activeMention('user@example.com', 16)).toBeUndefined()
+  const tok = activeMention('check @src/ap now', 13)
+  expect(tok).toEqual({ start: 6, end: 13, query: 'src/ap' })
+  const applied = applyMention('check @src/ap now', tok!, { kind: 'file', value: 'src/app.tsx', detail: '[file]' })
+  expect(applied.text).toBe('check @src/app.tsx  now')
+
+  const ws = mkdtempSync(join(tmpdir(), 'deck-mentions-'))
+  mkdirSync(join(ws, 'src'), { recursive: true })
+  mkdirSync(join(ws, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(ws, 'src', 'app.tsx'), 'export {}')
+  writeFileSync(join(ws, 'node_modules', 'pkg', 'index.js'), '')
+
+  const entries = await listWorkspaceEntries(ws, new AbortController().signal)
+  expect(entries.some(e => e.value === 'src/app.tsx')).toBe(true)
+  expect(entries.some(e => e.value.includes('node_modules'))).toBe(false)
+  const ranked = rankMentions('app', entries, [{ name: 'commit', description: 'git commit' }])
+  expect(ranked[0]?.value).toBe('src/app.tsx')
+
+  // Live TUI check: mid-sentence @app Tab-completion
+  const tab = new Session('agy', ws)
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd={ws} harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+    { width: 110, height: 26, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    await ui.mockInput.typeText('请检查 @app')
+    await Bun.sleep(40)
+    await ui.renderOnce()
+    expect(ui.captureCharFrame()).toContain('@src/app.tsx')
+    ui.mockInput.pressTab()
+    await ui.renderOnce()
+    expect(ui.captureCharFrame()).toContain('请检查 @src/app.tsx')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    rmSync(ws, { recursive: true, force: true })
   }
 })

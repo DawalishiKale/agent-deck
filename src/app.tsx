@@ -8,10 +8,12 @@ import { emptyLibrary, readLibrary, saveLibrary, type Library } from './history'
 import { branchBefore, createProject, deleteProjectSessions, deleteSession, gitCleanProject, inspectGitRepo, isProtectedDirectory, trashProjectDirectory } from './manage'
 import { harnesses, labels, type Harness } from './rpc'
 import { Session, messagePhotos, type Choice, type Setting } from './session'
-import { Conversation, Sidebar, ProjectFooter, formatDuration, accent, bg, panel, soft, fg, dim, gold, mint, red } from './view'
+import { Conversation, Sidebar, ProjectFooter, formatDuration, accent, bg, panel, soft, fg, dim, gold, mint, red, type Suggestion } from './view'
 import { OpenCodeSidebar } from './opencode-sidebar'
 import { Palette, type Row, type Action } from './palette'
 import { aliases, matchRank } from './commands'
+import { inspectMcp, type McpReport } from './mcp'
+import { activeMention, applyMention, listWorkspaceEntries, rankMentions, type MentionEntry } from './mentions'
 import { localTime } from './quota'
 import { monitorQuotas } from './quota-monitor'
 import { saveLast, saveRestart, type Workspace } from './restart'
@@ -21,7 +23,8 @@ import pkg from '../package.json'
 
 const titles = {
   commands: '搜索命令', harness: '选择 Harness', session: '搜索会话', project: '搜索项目或输入路径', tabs: '切换标签页',
-  model: '选择模型', mode: '选择 Agent / 模式', effort: '选择思考强度', plugins: '后端命令与扩展',
+  model: '选择模型', mode: '选择 Agent / 模式', effort: '选择思考强度', plugins: '后端命令与扩展', mcp: 'MCP 服务器状态',
+  rename: '重命名当前会话',
   shortcuts: '搜索快捷键', find: '查找会话内容', timeline: '会话时间线', status: '会话状态',
   source: '选择要搜索的 Harness', prompts: '搜索历史提问', folder: '项目名称或路径（相对当前目录）',
   usage: '账户剩余额度', credits: 'AGY · G1 积分',
@@ -88,6 +91,12 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   const [newProject, setNewProject] = createSignal('')
   const [leader, setLeader] = createSignal(false)
   const [slashIndex, setSlashIndex] = createSignal(0), [slashHidden, setSlashHidden] = createSignal(false)
+  const [cursorIndex, setCursorIndex] = createSignal(0)
+  const [workspaceFiles, setWorkspaceFiles] = createSignal<MentionEntry[]>([])
+  const [workspaceLoading, setWorkspaceLoading] = createSignal(false)
+  const [mcpReport, setMcpReport] = createSignal<McpReport>({ items: [] })
+  const [mcpLoading, setMcpLoading] = createSignal(false)
+  let mcpController: AbortController | undefined
   const closed: Session[] = []
   const recent = new Map<Harness, string[]>()
   let leaderTimer: ReturnType<typeof setTimeout>
@@ -221,6 +230,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     if (!restarting && props.onExit) {
       try { props.onExit(workspace()) } catch (error) { console.error('无法保存 Deck 工作区：', error) }
     }
+    mcpController?.abort()
     renderer.off('selection', copy); clearTimeout(timer); clearTimeout(leaderTimer); catalogs.forEach(c => c.close())
     tabs().forEach(t => t.close())
     service?.close()
@@ -288,14 +298,18 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       })
     })
   }
-  function close(replace = false) {
-    const old = current(), all = tabs(), index = all.indexOf(old)
-    if (old.state.phase || old.state.attaching) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
-    const left = all.filter(t => t !== old)
-    if (replace || !left.length) left.splice(index, 0, fresh(old.cwd, old.harness))
-    if (old.state.id) catalogs.find(c => c.harness === old.harness)?.invalidate()
-    setTabs(left); focus(left[Math.min(index, left.length - 1)]); old.close()
-    closed.unshift(old); closed.length = Math.min(10, closed.length)
+  function close(replace = false, target: Session = current()) {
+    const all = tabs(), index = all.indexOf(target)
+    if (index < 0) return
+    if (target.state.phase || target.state.attaching) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
+    const left = all.filter(t => t !== target)
+    if (replace || !left.length) left.splice(index, 0, fresh(target.cwd, target.harness))
+    if (target.state.id) catalogs.find(c => c.harness === target.harness)?.invalidate()
+    const wasActive = target === current()
+    setTabs(left)
+    if (wasActive) focus(left[Math.min(index, left.length - 1)])
+    target.close()
+    closed.unshift(target); closed.length = Math.min(10, closed.length)
     if (replace) notify('已切换到空白会话 · Ctrl+X R 恢复上一会话')
   }
   function reopen() {
@@ -655,6 +669,41 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   function add(group: string, name: string, title: string, keys: string, run: Action['run']) {
     actions.push({ group, name, title, keys: keys ? keys.split(',') : [], run })
   }
+  async function performRename(tab: Session, raw: string) {
+    const title = oneLine(raw).slice(0, 180)
+    if (!title) return notify('会话名称不能为空')
+    try {
+      await tab.rename(title)
+      if (tab.state.id) catalogFor(tab.harness).renameEntry(tab.state.id, title)
+      notify(`已重命名为「${title}」`)
+    } catch (e) { notify(oneLine(String(e))) }
+  }
+  function renameSession(arg = '') {
+    const tab = current()
+    const trimmed = oneLine(arg)
+    if (trimmed) { void performRename(tab, trimmed); return }
+    show('rename', tab.state.title === '新会话' ? '' : tab.state.title)
+  }
+  function refreshMcp(force = false) {
+    const tab = current()
+    mcpController?.abort()
+    const controller = mcpController = new AbortController()
+    setMcpLoading(true)
+    void inspectMcp(tab, controller.signal, { force }).then(report => {
+      if (mcpController === controller && !controller.signal.aborted) setMcpReport(report)
+    }, error => {
+      if (mcpController === controller && !controller.signal.aborted) {
+        setMcpReport({ items: [], error: oneLine(error instanceof Error ? error.message : String(error)) })
+      }
+    }).finally(() => {
+      if (mcpController === controller) setMcpLoading(false)
+    })
+  }
+  function openMcp() {
+    setMcpReport({ items: [] })
+    show('mcp')
+    refreshMcp(false)
+  }
   add('常用', 'session', '切换会话', 'ctrl+x l,ctrl+s', sessionCommand)
   add('常用', 'model', '切换模型', 'ctrl+x m', arg => void configure('model', 0, arg))
   add('常用', 'harness', '切换 Harness', 'ctrl+x h', arg => {
@@ -663,8 +712,10 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   })
   add('常用', 'project', '打开项目', 'ctrl+o', arg => browse(arg))
   add('常用', 'plugins', '后端命令与扩展', 'ctrl+x p', backendCommands)
+  add('常用', 'mcp', '查看 MCP 服务器状态', '', openMcp)
   add('常用', 'shortcuts', '查看快捷键', 'f1', () => show('shortcuts'))
   add('会话', 'new', '新建会话', 'ctrl+x n,ctrl+n', () => create())
+  add('会话', 'rename', '重命名当前会话', 'ctrl+r', arg => renameSession(arg))
   add('会话', 'btw', '临时提问，不打断当前任务', '', () => submitSide('/btw'))
   add('会话', 'clear', '在当前标签清空上下文，保留历史', '', () => close(true))
   add('会话', 'undo', '回退对话并重编提问，保留文件', 'esc esc', undo)
@@ -760,7 +811,9 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   const nativePrefix = (tab: Session, name: string) => tab.capabilities.commandPrefix + name
   function fill(text: string) {
     editor.setText(text)
-    editor.cursorOffset = Bun.stringWidth(text) + text.split('\n').length - 1
+    editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(text.length)
+    current().state.draft = text
+    setCursorIndex(text.length)
   }
   // Intercept even multiline questions and Ctrl+Enter before either main-turn path.
   function submitSide(text: string) {
@@ -909,30 +962,58 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   }
   const slashToken = (text: string) => /^\/[^\s/]*$/u.test(text)
   const token = createMemo(() => slashToken(current().state.draft) ? current().state.draft : '')
-  createEffect(() => { token(); current(); setSlashIndex(0); setSlashHidden(false) })
-  const completing = createMemo(() => !!token() && !slashHidden() && !menu())
+  const mention = createMemo(() => token() || menu() ? undefined : activeMention(current().state.draft, cursorIndex()))
+  createEffect(() => {
+    token(); mention()?.start; mention()?.query; current()
+    setSlashIndex(0); setSlashHidden(false)
+  })
+  const completing = createMemo(() => Boolean((token() || mention()) && !slashHidden() && !menu()))
   createEffect(() => {
     const tab = current()
     if (!completing() && menu() !== 'commands' && menu() !== 'plugins') return
-    if (completing()) {
+    if (token()) {
       const local = commands.get(canonical(token().slice(1)))
       if (local && available(local)) return
     }
     const timer = setTimeout(() => void tab.loadCommands(), tab.harness === 'agy' ? 150 : 0)
     onCleanup(() => clearTimeout(timer))
   })
-  const suggestions = createMemo(() => {
+  createEffect(() => {
+    const m = mention()
+    if (!m || slashHidden() || menu()) return
+    const cwd = current().cwd
+    const controller = new AbortController()
+    setWorkspaceLoading(true)
+    void listWorkspaceEntries(cwd, controller.signal).then(items => {
+      if (!controller.signal.aborted) setWorkspaceFiles(items)
+    }).finally(() => {
+      if (!controller.signal.aborted) setWorkspaceLoading(false)
+    })
+    onCleanup(() => controller.abort())
+  })
+  type ActiveSuggestion = Suggestion & { mention?: MentionEntry }
+  const suggestions = createMemo((): ActiveSuggestion[] => {
     if (!completing()) return []
+    const m = mention()
+    if (m) {
+      return rankMentions(m.query, workspaceFiles(), current().state.commands).map(entry => ({
+        name: entry.value,
+        detail: entry.detail,
+        local: false,
+        prefix: '@' as const,
+        mention: entry,
+      }))
+    }
     const q = token().slice(1).toLowerCase()
     const local = actions.filter(available).map(a => {
       const alias = Object.keys(commandAliases()).find(k => commandAliases()[k] === a.name && q && k.startsWith(q) && (k === q || !a.name.startsWith(q)))
-      return { name: alias ?? a.name, detail: a.title, local: true }
+      return { name: alias ?? a.name, detail: a.title, local: true, prefix: '/' as const }
     })
     const remote = current().state.commands.filter(c => {
       const action = commands.get(canonical(c.name))
       return !action || !available(action)
     })
-      .map(c => ({ name: c.name, detail: c.description, local: false }))
+      .map(c => ({ name: c.name, detail: c.description, local: false, prefix: '/' as const }))
     const candidates = [...local, ...remote]
     return candidates.map(c => ({ ...c, rank: matchRank(c.name, q, c.detail) }))
       .filter(c => Number.isFinite(c.rank)).sort((a, b) => a.rank - b.rank || (q ? 0 : a.name.localeCompare(b.name)))
@@ -943,6 +1024,19 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     if (n) setSlashIndex((slashSelected() + n + step) % n)
   }
   function acceptSlash(index: number, completeOnly = false) {
+    const m = mention()
+    if (m) {
+      const item = suggestions()[index]
+      if (!item?.mention) return
+      const res = applyMention(current().state.draft, m, item.mention)
+      editor.setText(res.text)
+      editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(res.cursorIndex)
+      current().state.draft = res.text
+      setCursorIndex(res.cursorIndex)
+      setSlashIndex(0)
+      setSlashHidden(!res.keepOpen)
+      return
+    }
     if (!completeOnly && token() === '/redo' && !current().state.revertID) return submit('/redo')
     const item = suggestions()[index]
     if (!item) return
@@ -986,6 +1080,30 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
         const groups = Object.entries(tab.state.panels).filter(([name]) => name !== 'Commands' && name !== 'Skills')
         return [...backendRows(tab, q), ...groups.flatMap(([group, items]) => items.filter(item => matches(q, group, item))
           .map(title => ({ group, title, hint: '', run: dismiss })))]
+      }
+      case 'mcp': {
+        const report = mcpReport()
+        const result: Row[] = report.items.filter(item => matches(q, item.name, item.status, item.detail ?? '')).map(item => ({
+          title: item.name,
+          hint: item.detail ? `${item.status} · ${item.detail}` : item.status,
+          run: () => refreshMcp(true),
+        }))
+        if (!result.length && !mcpLoading()) {
+          result.push({ title: report.error || report.note || '暂无 MCP 服务器', hint: 'Enter 刷新', run: () => refreshMcp(true) })
+        }
+        return result
+      }
+      case 'rename': {
+        const next = oneLine(q)
+        return [{
+          title: next ? `重命名为：${next}` : '输入新的会话名称',
+          hint: `${labels[tab.harness]} · Enter 确认`,
+          run: () => {
+            if (!next) return notify('会话名称不能为空')
+            dismiss()
+            void performRename(tab, next)
+          },
+        }]
       }
       case 'usage': case 'credits': {
         const report = quota().snapshot()
@@ -1133,6 +1251,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
         if (next) { setQuery(next); setIndex(0) }
       }
       else if (k === 'return' && (menu() === 'usage' || menu() === 'credits')) refreshQuota()
+      else if (k === 'return' && menu() === 'mcp') refreshMcp(true)
       else if (k === 'return') rows()[selected()]?.run()
       else return
     } else if (completing() && chord === 'escape') setSlashHidden(true)
@@ -1219,8 +1338,9 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     const stop = s.phaseHint.includes('Esc') || notice() || leader() || current().btw.question ? '' : '双击 esc 停止'
     return `${spinner()} ${[s.phaseHint || s.phase, elapsed, stop].filter(Boolean).join(' · ')}`
   }
-  const nTabs = () => Math.max(1, Math.floor((size().width - 6) / 26))
+  const nTabs = () => Math.max(1, Math.floor((size().width - 6) / 28))
   const from = () => Math.max(0, tabs().indexOf(current()) - nTabs() + 1)
+  const visibleTabs = () => tabs().slice(from(), from() + nTabs())
   const hints = () => {
     if (leader()) return 'ctrl+x   l 会话   m 模型   a Agent   h Harness   n 新建   w 关闭   r 恢复   q 退出'
     if (suggestions().length) return '↑↓ 选择   tab 补全   enter 确认   esc 收起'
@@ -1243,6 +1363,12 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       return `${count ? `${selected()+1}/${count}` : '无匹配'}${menu() === 'find' ? fullText() ? '  Tab 只看提问' : '  Tab 全文' : ''}  Enter 定位  Ctrl+E 复用  Ctrl+U 回退${current().harness === 'agy' ? '' : '  Ctrl+R 分支'}`
     }
     if (menu() === 'folder') return 'Tab 补全目录  ↑↓ 选择  Enter 添加或创建  ·  ' + short(current().cwd)
+    if (menu() === 'rename') return 'Enter 保存新名称   Esc 取消'
+    if (menu() === 'mcp') {
+      const report = mcpReport()
+      const status = mcpLoading() ? '正在读取 MCP 状态…' : report.error || report.note || ''
+      return `${status}${status ? '   ' : ''}Enter 刷新   Esc 返回`
+    }
     if (menu() === 'plugins' || menu() === 'commands') return current().state.commandStatus || (!rows().length ? '没有匹配项' : '')
     if (menu() !== 'session' && menu() !== 'project') return ''
     const active = activeCatalogs()
@@ -1253,27 +1379,33 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     return `${sourceLabel(source())}  shift+tab 筛选${status ? '  ' + status : ''}${project}`
   }
   return <box width="100%" height="100%" backgroundColor={bg} onMouseUp={() => queueMicrotask(() => { if (!renderer.hasSelection) refocusEditor() })}>
-    <box flexDirection="row" backgroundColor={panel} height={1} flexShrink={0} onMouseScroll={e => next(e.scroll?.direction === 'up' ? -1 : 1)}>
-      <For each={tabs().slice(from(), from() + nTabs())}>{t =>
-        <box onMouseDown={() => focus(t)} width={Math.min(32, size().width - 5)} maxWidth={Math.max(10, Math.floor((size().width-5) / Math.min(nTabs(), tabs().length)))}
-          height={1} overflow="hidden" flexDirection="row" backgroundColor={t === current() ? soft : panel}>
-          <text fg={t === current() ? accent[t.harness] : dim} wrapMode="none">{` ${tabs().indexOf(t) + 1} ${labels[t.harness]} ${tabMark(t)} `}</text>
-          <text fg={t === current() ? fg : dim} wrapMode="none">{t.state.title === '新会话' ? basename(t.cwd) || '/' : t.state.title}</text>
+    <box flexDirection="row" backgroundColor={bg} height={1} gap={1} paddingX={1} flexShrink={0} onMouseScroll={e => next(e.scroll?.direction === 'up' ? -1 : 1)}>
+      <For each={visibleTabs()}>{t => {
+        const active = () => t === current()
+        const count = () => Math.max(1, visibleTabs().length)
+        const tabWidth = () => Math.min(34, Math.max(14, Math.floor((size().width - 6 - count()) / count())))
+        return <box onMouseDown={e => { e.preventDefault(); focus(t) }} width={tabWidth()}
+          height={1} overflow="hidden" flexDirection="row" backgroundColor={active() ? '#243242' : panel}>
+          <text selectable={false} fg={accent[t.harness]} flexShrink={0} wrapMode="none">{`${active() ? '▎' : ' '}${tabs().indexOf(t) + 1} ${labels[t.harness]} ${tabMark(t)} `}</text>
+          <text selectable={false} fg={active() ? fg : dim} flexGrow={1} flexShrink={1} wrapMode="none" truncate>{t.state.title === '新会话' ? basename(t.cwd) || '/' : t.state.title}</text>
+          <text selectable={false} fg={active() ? dim : '#5a6370'} flexShrink={0} wrapMode="none"
+            onMouseDown={e => { e.preventDefault(); e.stopPropagation(); renderer.clearSelection(); close(false, t) }}>{' × '}</text>
         </box>
-      }</For>
-      <text fg={mint} onMouseDown={() => chooseHarness(current().cwd)}> ＋ </text>
+      }}</For>
+      <text selectable={false} fg={mint} flexShrink={0} wrapMode="none" onMouseDown={e => { e.preventDefault(); e.stopPropagation(); chooseHarness(current().cwd) }}>{' ＋ '}</text>
     </box>
     <box flexDirection="row" flexGrow={1} flexBasis={0} minHeight={0}>
       <Show when={current()} keyed>{tab => <Conversation tab={tab} focused={!menu() && !preview()} submit={submit} preview={setPreview}
         suggestions={suggestions()} selected={slashSelected()} accept={acceptSlash} move={moveSlash}
-        completionStatus={completing() ? tab.state.commandStatus : ''}
-        choose={() => chooseHarness()} history={() => history()} project={() => browse()} copySide={() => clipboard(tab.btw.answer)} spinner={spinner()}
+        completionStatus={completing() ? (mention() ? (workspaceLoading() ? '正在索引工作区文件…' : '') : tab.state.commandStatus) : ''}
+        choose={() => chooseHarness()} history={() => history()} project={() => browse()} copySide={() => clipboard(tab.btw.answer)}
+        onCursor={setCursorIndex} spinner={spinner()}
         bind={(e, s, jump) => { editor = e; scroll = s; reveal = jump }} />}</Show>
       <Show when={wideSidebar() && current()} keyed>{tab =>
         <box width={sidebarWidth()} flexShrink={0} backgroundColor={panel}>
           {tab.harness === 'opencode'
             ? <OpenCodeSidebar tab={tab} sessions={() => history()} quota={quotas.source(tab)} />
-            : <Sidebar tab={tab} width={sidebarWidth()} sessions={() => history()} quota={quotas.source(tab)} usage={() => usage()} />}
+            : <Sidebar tab={tab} width={sidebarWidth()} sessions={() => history()} quota={quotas.source(tab)} usage={() => usage()} refreshQuota={() => void quotas.source(tab).refresh(tab.cwd, 'manual', tab.state.id)} />}
           <ProjectFooter cwd={tab.cwd} width={sidebarWidth()} project={() => browse()} />
         </box>
       }</Show>
@@ -1298,9 +1430,9 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       </Show>
     </box>
     <Show when={menu()} keyed>{type =>
-      <Palette placeholder={type === 'session' ? `搜索会话 · ${scope() ? short(scope()) : '全部项目'}` : type === 'find' && !fullText() ? '搜索我的提问' : type === 'usage' ? `${labels[current().harness]} · 账户剩余额度` : titles[type]}
+      <Palette placeholder={type === 'session' ? `搜索会话 · ${scope() ? short(scope()) : '全部项目'}` : type === 'find' && !fullText() ? '搜索我的提问' : type === 'usage' ? `${labels[current().harness]} · 账户剩余额度` : type === 'mcp' ? `${labels[current().harness]} · 搜索 MCP 服务器` : titles[type]}
         query={query()} input={v => { setQuery(v); setIndex(0) }} rows={rows()} selected={selected()} capacity={capacity()}
-        move={move} footer={notice() || catalogStatus()} wide={['project','session','model','tabs','plugins','find','timeline','undo','folder','usage'].includes(type)} />
+        move={move} footer={notice() || catalogStatus()} wide={['project','session','model','tabs','plugins','mcp','find','timeline','undo','folder','usage','rename'].includes(type)} />
     }</Show>
     <Show when={confirm() || busy()}>
       <box position="absolute" top={0} left={0} width="100%" height="100%" zIndex={19}

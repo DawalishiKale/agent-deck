@@ -7,7 +7,14 @@ import type { Session } from './session'
 export function monitorQuotas(tabs: Accessor<Session[]>, current: Accessor<Session>, visible: Accessor<boolean>, service?: DeckClient) {
   const read: typeof readQuota = service ? (source, cwd, _signal, reason, id) =>
     service.call('quota', { source, cwd, reason, id }) : readQuota
-  const accounts = { codex: new Quota('codex', read), agy: new Quota('agy', read), credits: new Quota('credits', read) }
+  const clientOpts = (s: 'codex' | 'agy' | 'credits') => service
+    ? { timeoutMs: s === 'codex' ? 20000 : 45000, retryDelays: [12000, 35000] }
+    : undefined
+  const accounts = {
+    codex: new Quota('codex', read, clientOpts('codex')),
+    agy: new Quota('agy', read, clientOpts('agy')),
+    credits: new Quota('credits', read, clientOpts('credits')),
+  }
   const plugins = new Map<Session, Quota>()
   function source(tab: Session) {
     if (tab.harness !== 'opencode') return accounts[tab.harness]

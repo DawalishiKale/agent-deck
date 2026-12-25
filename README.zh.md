@@ -83,7 +83,7 @@ deck --standalone             # 独立运行，关闭终端时结束本地任务
 | `Ctrl+N` / `Ctrl+W` | 新建 / 关闭标签页 |
 | `Ctrl+X R` | 恢复已关闭的标签页 |
 | `Ctrl+X H` | 切换 Harness |
-| `Ctrl+X L` | 切换会话 |
+| `Ctrl+X L` / `Ctrl+R` | 切换会话 / 重命名当前会话 |
 | `Ctrl+X M` | 切换模型 |
 | `Ctrl+X A` / `Shift+Tab` | 选择或轮换 Agent / 模式 |
 | `Ctrl+T` | 切换思考强度 |
@@ -95,11 +95,11 @@ deck --standalone             # 独立运行，关闭终端时结束本地任务
 
 ## 斜杠命令
 
-在输入框输入 `/` 可实时筛选和 `Tab` 补全：
+在输入框输入 `/` 可实时补全命令，在任意位置输入 `@` 可补全工作区文件、目录与技能：
 
-- **导航与标签**：`/harness`、`/session [codex|agy|opencode|all] [关键词]`、`/project`、`/tabs`、`/new`、`/clear`、`/reopen`
+- **导航与标签**：`/harness`、`/session [codex|agy|opencode|all] [关键词]`、`/project`、`/tabs`、`/new`、`/rename [标题]`、`/clear`、`/reopen`
 - **项目与会话管理**：`/new-project [路径]`、`/remove-project`、`/delete-session`
-- **模型与显示**：`/model [名称]`、`/mode [模式]`、`/effort [强度]`、`/think [on|off]`、`/tools`、`/skills`、`/context`、`/compact`
+- **模型与显示**：`/model [名称]`、`/mode [模式]`、`/effort [强度]`、`/think [on|off]`、`/tools`、`/mcp`、`/skills`、`/context`、`/compact`
 - **历史与旁路**：`/btw [问题]`、`/resume`、`/undo`、`/rewind [关键词]`、`/redo`、`/reload`
 - **额度与生命周期**：`/usage`、`/quota`、`/credits`、`/detach`、`/restart`、`/exit`、`/q`（或直接输入 `exit` / `quit` / `:q`）
 

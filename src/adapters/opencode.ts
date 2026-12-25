@@ -26,6 +26,15 @@ export class OpenCodeAdapter extends AcpAdapter implements HarnessAdapter {
     return (await api('experimental/generate/text', { prompt, model: ref })).data.text
   }
 
+  async rename(_rpc: Rpc | undefined, title: string) {
+    const id = this.ctx.state.id
+    if (id) {
+      const api = await openCodeAPI(AbortSignal.timeout(10000))
+      await api(`session/${encodeURIComponent(id)}`, { title }, 'PATCH')
+    }
+    this.ctx.state.title = title
+  }
+
   protected override async load(rpc: Rpc, id: string, replay?: Message[]) {
     const [data, revert] = await Promise.all([super.load(rpc, id), id ? revertBoundary(id, new AbortController().signal) : undefined])
     if (!this.ctx.active(rpc)) throw Error('连接已关闭')

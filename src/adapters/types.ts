@@ -46,6 +46,7 @@ export interface HarnessAdapter {
   event(method: string, payload: Payload, replay: boolean): void
   options?(rpc: Rpc, kind: Setting): Promise<void>
   select(rpc: Rpc, kind: Setting, value: string): Promise<void>
+  rename(rpc: Rpc | undefined, title: string): Promise<void>
   beforeSend?(): Promise<void>
   send(rpc: Rpc, input: Input): Promise<SendResult>
   askSide(question: string, signal: AbortSignal): Promise<string>
@@ -55,6 +56,7 @@ export interface HarnessAdapter {
   rewind(rpc: Rpc, index: number, lastTurn: string | undefined, reload: ReloadAfterCommit): Promise<'truncate' | 'reloaded'>
   redo?(): Promise<void>
   transcriptPath?(id: string): string
+  activeTranscriptHint?(id: string): string | undefined
   afterPrompt?(): string | undefined
 }
 

@@ -83,7 +83,7 @@ deck --standalone             # Run without the background daemon (tasks stop on
 | `Ctrl+N` / `Ctrl+W` | New tab / close tab |
 | `Ctrl+X R` | Reopen closed tab |
 | `Ctrl+X H` | Switch harness |
-| `Ctrl+X L` | Switch session |
+| `Ctrl+X L` / `Ctrl+R` | Switch session / rename current session |
 | `Ctrl+X M` | Switch model |
 | `Ctrl+X A` / `Shift+Tab` | Select or cycle agent / mode |
 | `Ctrl+T` | Cycle reasoning effort |
@@ -95,11 +95,11 @@ deck --standalone             # Run without the background daemon (tasks stop on
 
 ## Slash Commands
 
-Type `/` in the prompt editor for live completion:
+Type `/` for live command completion or `@` anywhere in the prompt to mention workspace files, directories, and skills:
 
-- **Navigation**: `/harness`, `/session [codex|agy|opencode|all] [query]`, `/project`, `/tabs`, `/new`, `/clear`, `/reopen`
+- **Navigation**: `/harness`, `/session [codex|agy|opencode|all] [query]`, `/project`, `/tabs`, `/new`, `/rename [title]`, `/clear`, `/reopen`
 - **Project & session management**: `/new-project [path]`, `/remove-project`, `/delete-session`
-- **Model & display**: `/model [name]`, `/mode [mode]`, `/effort [level]`, `/think [on|off]`, `/tools`, `/skills`, `/context`, `/compact`
+- **Model & display**: `/model [name]`, `/mode [mode]`, `/effort [level]`, `/think [on|off]`, `/tools`, `/mcp`, `/skills`, `/context`, `/compact`
 - **History & recovery**: `/btw [question]`, `/resume`, `/undo`, `/rewind [query]`, `/redo`, `/reload`
 - **Quotas & lifecycle**: `/usage`, `/quota`, `/credits`, `/detach`, `/restart`, `/exit`, `/q` (or type `exit` / `quit` / `:q`)
 

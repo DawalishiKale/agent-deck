@@ -143,12 +143,12 @@ export class RemoteSession extends Session {
   private async request(op: Operation, data: Payload = {}) {
     const target = this.target()
     this.client.tabs.set(target.key, this)
-    if (op !== 'stop' && op !== 'reload' && op !== 'enqueue' && op !== 'steer' && op !== 'steerQueued' && op !== 'unqueue' && op !== 'loadCommands' && !this.state.phase) this.state.phase = '连接中'
+    if (op !== 'stop' && op !== 'reload' && op !== 'enqueue' && op !== 'steer' && op !== 'steerQueued' && op !== 'unqueue' && op !== 'loadCommands' && op !== 'rename' && !this.state.phase) this.state.phase = '连接中'
     try { return await this.client.call(op, data, target) }
     catch (error) {
       if (!this.client.tabs.has(target.key)) return
       if (this.state.phase === '连接中') this.state.phase = ''
-      if (op === 'rewind' || op === 'redo') throw error
+      if (op === 'rewind' || op === 'redo' || op === 'rename') throw error
       this.state.messages.push({ kind: 'error', text: String(error) })
     }
   }
@@ -172,6 +172,10 @@ export class RemoteSession extends Session {
   override unqueue(id?: string) { void this.request('unqueue', { id }) }
   override async options(kind: Setting): Promise<Choice[]> { return (await this.request('options', { kind })) ?? [] }
   override async select(kind: Setting, value: string) { await this.request('select', { kind, value }) }
+  override async rename(title: string) {
+    await this.request('rename', { title })
+    this.state.title = title.replace(/[\x00-\x1f\x7f-\x9f\s]+/g, ' ').trim().slice(0, 180)
+  }
   override async compact() { await this.request('compact') }
   override async rewind(index: number) {
     const { messages } = this.state

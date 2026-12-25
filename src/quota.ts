@@ -9,7 +9,7 @@ type Report = {
   plugin?: { scope?: string; server: string; revision: number; refreshing: boolean }
 }
 type Source = Harness | 'credits'
-type Reason = 'open' | 'poll' | 'turn' | 'manual'
+type Reason = 'open' | 'poll' | 'turn' | 'manual' | 'retry'
 const percent = (value: number) => Math.max(0, Math.min(100, Math.round(value)))
 const periods: Record<string, string> = { weekly: '7d', week: '7d', day: '1d', month: '30d' }
 
@@ -95,9 +95,10 @@ export async function readQuota(source: Source, cwd: string, signal: AbortSignal
   }
   const command = source === 'credits' ? 'credits' : 'usage'
   const args = source === 'credits' ? ['agy', '-p', '/credits', '--output-format', 'json'] : ['agy', 'usage', '--json']
-  const effective = AbortSignal.any([signal, AbortSignal.timeout(30000)])
+  const timeout = AbortSignal.timeout(35000)
+  const effective = AbortSignal.any([signal, timeout])
   const proc = Bun.spawn(args, {
-    cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', signal: effective,
+    cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal: effective,
   })
   // AGY emits the complete command result about a second before process exit.
   // Decode split UTF-8/JSON chunks and publish as soon as the result is valid.
@@ -114,7 +115,12 @@ export async function readQuota(source: Source, cwd: string, signal: AbortSignal
       if (source === 'credits') return { limits: [], note: Number.isFinite(data.remaining_credits) ? `G1 剩余积分：${data.remaining_credits}` : undefined }
       return agyReport(data)
     }
-    throw Error('AGY query failed')
+    if (timeout.aborted) throw Object.assign(Error('AGY quota query timed out'), { name: 'TimeoutError' })
+    const errText = (await new Response(proc.stderr).text()).trim().split('\n').at(-1)?.slice(0, 160)
+    throw Error(errText || 'AGY query failed')
+  } catch (e) {
+    if (timeout.aborted && !signal.aborted) throw Object.assign(Error('AGY quota query timed out'), { name: 'TimeoutError' })
+    throw e
   } finally {
     if (proc.exitCode === null) {
       try { proc.kill() } catch { /* Process already exited. */ }
@@ -127,6 +133,8 @@ export function localTime(ms: number) {
   return `${two(d.getMonth()+1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
 
+export type QuotaOptions = { timeoutMs?: number; retryDelays?: number[] }
+
 // AGY/Codex share an account across tabs. OpenCode can select different
 // provider credentials per session, so each tab binds its own source scope.
 export class Quota {
@@ -136,17 +144,25 @@ export class Quota {
   private reading?: Promise<void>
   private patches: Payload[] = []
   private checked = -Infinity
+  private failedAt = -Infinity
   private deferred?: ReturnType<typeof setTimeout>
+  private retryTimer?: ReturnType<typeof setTimeout>
+  private retryCount = 0
   private queued?: { reason: 'manual' | 'turn'; sessionID?: string }
   private readingSnapshot = false
-  constructor(readonly source: Source, private read = readQuota) {}
+  private readonly timeoutMs: number
+  private readonly retryDelays: number[]
+  constructor(readonly source: Source, private read = readQuota, options: QuotaOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? (source === 'agy' || source === 'credits' ? 40000 : 15000)
+    this.retryDelays = options.retryDelays ?? (source === 'opencode' ? [] : [10000, 30000])
+  }
 
   rateLimits(patch: Payload) {
     if (!Number.isFinite(patch?.primary?.usedPercent) && !Number.isFinite(patch?.secondary?.usedPercent)) return
     if (this.pending) this.patches.push(patch)
-    clearTimeout(this.deferred)
+    clearTimeout(this.deferred); clearTimeout(this.retryTimer); this.retryCount = 0
     this.checked = Date.now()
-    this.state[1](old => ({ ...mergeCodex(old, patch), updated: this.checked }))
+    this.state[1](old => ({ ...mergeCodex(old, patch), updated: this.checked, error: undefined }))
   }
 
   changed(snapshot: Payload) {
@@ -167,14 +183,18 @@ export class Quota {
   private async refreshOnce(cwd: string, reason: Reason, sessionID?: string) {
     const now = Date.now()
     const wait = this.checked + 30000 - now
+    const failWait = this.failedAt + 5000 - now
     const snapshot = this.source === 'opencode' && (reason === 'open' || reason === 'poll')
-    if (!snapshot && reason !== 'manual' && wait > 0) {
-      // Coalesce bursts, but don't lose the last step of a short/background turn.
-      if (reason === 'turn') {
-        clearTimeout(this.deferred)
-        this.deferred = setTimeout(() => void this.refresh(cwd, reason, sessionID), wait)
+    if (!snapshot && reason !== 'manual' && reason !== 'retry') {
+      if (wait > 0) {
+        // Coalesce bursts, but don't lose the last step of a short/background turn.
+        if (reason === 'turn') {
+          clearTimeout(this.deferred)
+          this.deferred = setTimeout(() => void this.refresh(cwd, reason, sessionID), wait)
+        }
+        return
       }
-      return
+      if (failWait > 0) return
     }
     if (this.pending) {
       // Reading the plugin cache cannot satisfy a simultaneous provider refresh.
@@ -183,15 +203,21 @@ export class Quota {
       }
       return
     }
-    if (!snapshot) { this.checked = now; clearTimeout(this.deferred) }
+    if (reason === 'manual') this.retryCount = 0
+    if (!snapshot) { clearTimeout(this.deferred); clearTimeout(this.retryTimer) }
     this.readingSnapshot = snapshot
     const controller = this.pending = new AbortController()
     const set = this.state[1]
     if (!snapshot || !untrack(this.snapshot).plugin) set(old => ({ ...old, loading: true, error: undefined }))
+    const timeout = AbortSignal.timeout(this.timeoutMs)
     try {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+      const signal = AbortSignal.any([controller.signal, timeout])
       let report = await this.read(this.source, cwd, signal, reason, sessionID)
       signal.throwIfAborted()
+      if (!snapshot) {
+        if (report.error) this.failedAt = Date.now()
+        else { this.checked = Date.now(); this.failedAt = -Infinity; this.retryCount = 0 }
+      }
       const previous = untrack(this.snapshot)
       if (report.plugin && previous.plugin?.server === report.plugin.server && previous.plugin.revision > report.plugin.revision) {
         set({ ...previous, loading: previous.plugin.refreshing })
@@ -202,8 +228,22 @@ export class Quota {
       set({ ...report, note: report.note || (!report.limits.length && !report.loading ? '后端未提供额度' : undefined) })
     } catch (e) {
       if (!controller.signal.aborted && !this.patches.length) {
+        if (!snapshot) this.failedAt = Date.now()
         const unavailable = this.source === 'opencode' && e instanceof Error && e.cause === 'rpc.unavailable'
-        set(old => ({ ...old, loading: false, error: unavailable ? '额度插件未加载' : old.updated ? '刷新失败 · 上次结果' : '额度暂不可用' }))
+        const timedOut = timeout.aborted || (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError' || /timed? ?out|超时/i.test(e.message)))
+        const nextDelay = this.retryDelays[this.retryCount]
+        const errorText = unavailable ? '额度插件未加载'
+          : timedOut ? (untrack(this.snapshot).updated ? '刷新超时 · 点此重试' : '额度查询超时 · 点此重试')
+            : (untrack(this.snapshot).updated ? '刷新失败 · 点此重试' : '额度暂不可用 · 点此重试')
+        set(old => ({ ...old, loading: false, error: errorText }))
+        if (nextDelay != null) {
+          this.retryCount++
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined
+            void this.refresh(cwd, 'retry', sessionID)
+          }, nextDelay)
+          this.retryTimer.unref?.()
+        }
       }
     } finally {
       this.pending = undefined
@@ -213,5 +253,5 @@ export class Quota {
       if (next && !controller.signal.aborted) await this.refreshOnce(cwd, next.reason, next.sessionID)
     }
   }
-  close() { clearTimeout(this.deferred); this.pending?.abort() }
+  close() { clearTimeout(this.deferred); clearTimeout(this.retryTimer); this.pending?.abort() }
 }

@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { agyRewind } from '../agy-rewind'
-import { agyPreview, saveAgyPreview } from '../history'
+import { agyPreview, oneLine, readTitleOverrideSync, saveAgyPreview, saveTitleOverride } from '../history'
 import { deferredPhotoFile } from '../images'
 import { deleteSession } from '../manage'
 import type { Payload, Rpc } from '../rpc'
@@ -100,6 +100,15 @@ export class AgyAdapter extends AcpAdapter implements HarnessAdapter {
   // Consecutive interrupted turns can replay as separate, ID-less user texts.
   protected override separatePrompts = true
   transcriptPath = agyTranscriptPath
+  activeTranscriptHint(id: string) {
+    const err = agyTrailingError(id)
+    if (!err) return
+    const brief = oneLine(err)
+    if (/idle timeout|deadline exceeded|EOF|attempt\s+\d+|retry/i.test(brief)) {
+      return `上游重试中 · ${brief.slice(0, 48)}`
+    }
+    return `上游异常 · ${brief.slice(0, 48)}`
+  }
   preview() { return agyPreview(this.ctx.state.id, this.ctx.cwd) }
   async askSide(question: string, signal: AbortSignal) {
     const input = { event: 'user', message: { content: sidePrompt(this.ctx, question) } }
@@ -126,9 +135,17 @@ export class AgyAdapter extends AcpAdapter implements HarnessAdapter {
     }
     throw Error('AGY 未返回临时回答')
   }
+  async rename(_rpc: Rpc | undefined, title: string) {
+    if (this.ctx.state.id) await saveTitleOverride('agy', this.ctx.state.id, title)
+    this.ctx.state.title = title
+  }
   async connect(rpc: Rpc, replay?: Message[]) {
     await super.connect(rpc, replay)
     const { state, cwd } = this.ctx
+    if (state.id) {
+      const override = readTitleOverrideSync('agy', state.id)
+      if (override) state.title = override
+    }
     if (replay && state.id && this.ctx.active(rpc)) {
       hydrateAgyImages(state.id, replay)
       const trailing = agyTrailingError(state.id)

@@ -79,7 +79,6 @@ export class Session {
   private turn = ''
   private lastTurn?: string
   private cancelRequested = false
-  private externalUpdated = false
   private pendingDrain = false
   private pendingForceSend = false
   private lastActivityAt = 0
@@ -164,7 +163,7 @@ export class Session {
   private note(text: string, kind: Message['kind'] = 'info') { this.log.push({ kind, text }) }
   private touchActivity() {
     this.lastActivityAt = Date.now()
-    if (!this.cancelRequested && !this.externalUpdated && this.state.phaseHint) this.state.phaseHint = ''
+    if (!this.cancelRequested && this.state.phaseHint) this.state.phaseHint = ''
   }
   private startActivityMonitor() {
     this.lastActivityAt = Date.now()
@@ -180,7 +179,7 @@ export class Session {
   }
   checkStale(now = Date.now()) {
     const s = this.state
-    if (s.phase !== '生成中' || this.cancelRequested || this.externalUpdated || !this.lastActivityAt) return
+    if (s.phase !== '生成中' || this.cancelRequested || !this.lastActivityAt) return
     const elapsed = now - this.lastActivityAt
     if (elapsed < this.staleThresholdMs) return
     const mins = Math.max(1, Math.floor(elapsed / 60_000))
@@ -221,9 +220,9 @@ export class Session {
     const s = this.state
     if (!s.phase) {
       void this.reload()
-    } else if (s.phase === '生成中' && Date.now() - this.lastActivityAt > 3000) {
-      this.externalUpdated = true
-      if (!this.cancelRequested) s.phaseHint = '外部已更新 · /reload 同步'
+    } else if (s.phase === '生成中' && !this.cancelRequested) {
+      const hint = this.adapter.activeTranscriptHint?.(this.state.id)
+      if (hint) s.phaseHint = hint
     }
   }
   private flushText() {
@@ -363,7 +362,7 @@ export class Session {
       this.rpc = undefined
       if (s.rewindStage) return
       if (s.phase === '生成中' || !s.phase) this.note(error.message, 'error')
-      this.cancelRequested = false; this.externalUpdated = false
+      this.cancelRequested = false
       s.phase = ''; s.phaseHint = ''; this.turn = ''
     }
     await rpc.init()
@@ -374,14 +373,12 @@ export class Session {
     this.lastTurn = lastTurn
     if (this.replay) { s.messages = this.replay; this.replay = undefined }
     this.connected = true
-    this.externalUpdated = false
     this.watchTranscript()
     return rpc
   }
   private finishRun() {
     this.stopActivityMonitor()
     this.cancelRequested = false
-    this.externalUpdated = false
     this.state.phase = ''
     this.state.phaseHint = ''
     if (this.pendingDrain || this.pendingForceSend) {
@@ -394,7 +391,6 @@ export class Session {
     if (this.state.phase && !handoff) return
     const generation = ++this.generation
     this.cancelRequested = false
-    this.externalUpdated = false
     this.state.phaseHint = ''
     if (!handoff) this.state.phase = this.connected ? '处理中' : '连接中'
     try {
@@ -436,6 +432,12 @@ export class Session {
       await this.adapter.select(rpc, kind, value)
       if (this.rpc === rpc) this.state[kind] = value
     })
+  }
+  async rename(rawTitle: string) {
+    const title = oneLine(rawTitle).slice(0, 180)
+    if (!title) throw Error('会话名称不能为空')
+    await this.adapter.rename(this.rpc, title)
+    this.state.title = title
   }
   async compact() {
     if (this.adapter.compact) await this.run(async rpc => { await this.adapter.compact?.(rpc) })
@@ -495,7 +497,7 @@ export class Session {
         await this.adapter.beforeSend()
         if (generation !== this.generation || this.rpc !== rpc) return
       }
-      s.phase = '生成中'; s.phaseHint = ''; this.externalUpdated = false
+      s.phase = '生成中'; s.phaseHint = ''
       this.startActivityMonitor()
       this.log.push({ kind: 'user', ...input, previousTurn: this.lastTurn })
       const prompt = this.log.at(-1)!
@@ -613,7 +615,7 @@ export class Session {
     this.stopTranscriptWatch()
     this.flushText(); this.replay = undefined
     this.discovery?.abort(); this.discovery = undefined; this.state.commandStatus = ''
-    this.generation++; this.connected = false; this.turn = ''; this.cancelRequested = false; this.externalUpdated = false; this.pendingDrain = false; this.pendingForceSend = false
+    this.generation++; this.connected = false; this.turn = ''; this.cancelRequested = false; this.pendingDrain = false; this.pendingForceSend = false
     this.state.phase = ''; this.state.phaseHint = ''
     this.rpc?.close(); this.rpc = undefined
   }

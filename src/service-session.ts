@@ -118,6 +118,7 @@ export class HostedSession {
     if (op === 'steerQueued') return tab.steerQueued(data.id)
     if (op === 'unqueue') return tab.unqueue(data.id)
     if (op === 'loadCommands') return tab.loadCommands()
+    if (op === 'rename') return tab.rename(data.title)
     if (op === 'resume') {
       if (!s.phase && !tab.ready && (s.id || !data.attachOnly)) await tab.resume()
       return
