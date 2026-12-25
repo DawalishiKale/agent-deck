@@ -54,6 +54,137 @@ export function formatDuration(ms: number): string {
   return secs ? `${mins}m ${secs}s` : `${mins}m`
 }
 
+function encodeMarkdownUrl(url: string, encodeSpaces: boolean): string {
+  const pattern = encodeSpaces ? /[^\x21-\x7e]/gu : /[^\x20-\x7e]/gu
+  return url.replace(pattern, ch => {
+    try { return encodeURIComponent(ch) } catch { return ch }
+  })
+}
+
+// Percent-encode non-ASCII characters (and spaces in file:// URIs) inside Markdown link
+// destinations so OSC 8 hyperlinks stay RFC 3986 valid in strict terminals like Kitty.
+export function normalizeMarkdownLinks(text: string): string {
+  if (!text || !text.includes('](') || !/(?:file|https?):\/\//i.test(text)) return text
+  const len = text.length
+  let out = ''
+  let i = 0
+  let atLineStart = true
+  let fenceChar = ''
+  let fenceLen = 0
+
+  while (i < len) {
+    if (atLineStart) {
+      const lineEnd = text.indexOf('\n', i)
+      const end = lineEnd < 0 ? len : lineEnd
+      const line = text.slice(i, end)
+      if (fenceChar) {
+        const close = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*\\r?$`)
+        if (close.test(line)) { fenceChar = ''; fenceLen = 0 }
+        out += text.slice(i, lineEnd < 0 ? len : lineEnd + 1)
+        i = lineEnd < 0 ? len : lineEnd + 1
+        continue
+      }
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+        fenceChar = open[1][0]
+        fenceLen = open[1].length
+        out += text.slice(i, lineEnd < 0 ? len : lineEnd + 1)
+        i = lineEnd < 0 ? len : lineEnd + 1
+        continue
+      }
+      atLineStart = false
+    }
+
+    const ch = text[i]
+    if (ch === '\n') {
+      out += '\n'
+      i++
+      atLineStart = true
+      continue
+    }
+    if (ch === '\\' && i + 1 < len && text[i + 1] !== '\n') {
+      out += text.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (ch === '`') {
+      let ticks = 1
+      while (i + ticks < len && text[i + ticks] === '`') ticks++
+      let search = i + ticks
+      let close = -1
+      while (search < len) {
+        const next = text.indexOf('`', search)
+        if (next < 0) break
+        let run = 1
+        while (next + run < len && text[next + run] === '`') run++
+        if (run === ticks) { close = next + run; break }
+        search = next + run
+      }
+      if (close > 0) {
+        const span = text.slice(i, close)
+        out += span
+        atLineStart = span.endsWith('\n')
+        i = close
+      } else {
+        out += text.slice(i, i + ticks)
+        i += ticks
+      }
+      continue
+    }
+    if (ch === ']' && text[i + 1] === '(') {
+      let j = i + 2
+      while (j < len && (text[j] === ' ' || text[j] === '\t')) j++
+      const lead = text.slice(i + 2, j)
+      if (text[j] === '<') {
+        let k = j + 1
+        while (k < len && text[k] !== '>' && text[k] !== '\n' && text[k] !== '\r') {
+          if (text[k] === '\\' && k + 1 < len && text[k + 1] !== '\n') k += 2
+          else k++
+        }
+        if (k < len && text[k] === '>') {
+          const rawUrl = text.slice(j + 1, k)
+          if (/^(?:file|https?):\/\//i.test(rawUrl)) {
+            out += `](${lead}<${encodeMarkdownUrl(rawUrl, true)}>`
+            i = k + 1
+            continue
+          }
+        }
+      } else if (/^(?:file|https?):\/\//i.test(text.slice(j, j + 8))) {
+        let k = j
+        let depth = 1
+        while (k < len && text[k] !== '\n' && text[k] !== '\r') {
+          if (text[k] === '\\' && k + 1 < len && text[k + 1] !== '\n') { k += 2; continue }
+          if (text[k] === '(') depth++
+          else if (text[k] === ')') {
+            depth--
+            if (depth === 0) break
+          }
+          k++
+        }
+        if (depth === 0 && text[k] === ')') {
+          const inner = text.slice(j, k)
+          const titleMatch = /^([\s\S]+?)([ \t]+(?:"[^"]*"|'[^']*')[ \t]*)$/.exec(inner)
+          const rawUrl = titleMatch ? titleMatch[1] : inner.trimEnd()
+          const tail = titleMatch ? titleMatch[2] : inner.slice(rawUrl.length)
+          const isFile = /^file:\/\//i.test(rawUrl)
+          if (isFile || !/[ \t]/.test(rawUrl)) {
+            out += `](${lead}${encodeMarkdownUrl(rawUrl, isFile)}${tail})`
+            i = k + 1
+            continue
+          }
+        }
+      }
+      out += ']('
+      i += 2
+      continue
+    }
+
+    out += ch
+    i++
+  }
+  return out
+}
+
 export function summarizeTools(items: Message[]): { category: ToolCategory; count: number; headline: string; preview: string }[] {
   const buckets = new Map<ToolCategory, string[]>()
   for (const m of items) {
@@ -395,7 +526,7 @@ export function Conversation(props: {
                   <Show when={m.kind === 'assistant'} fallback={<text fg={m.kind === 'error' ? red : dim}>{m.text}</text>}>
                     <box flexShrink={0} paddingY={1} paddingX={1}>
                       <Photos images={messagePhotos(m)} preview={props.preview} />
-                      <Show when={m.text}><markdown content={m.text} syntaxStyle={style} fg={fg} conceal streaming={streaming() === m} /></Show>
+                      <Show when={m.text}><markdown content={normalizeMarkdownLinks(m.text)} syntaxStyle={style} fg={fg} conceal streaming={streaming() === m} /></Show>
                     </box>
                   </Show>
                 </Show>
@@ -425,13 +556,13 @@ export function Conversation(props: {
           <Show when={btwScrollable()} fallback={
             <box flexShrink={0} marginTop={1}>
               <Show when={!tab.btw.error} fallback={<text fg={red} wrapMode="word">{tab.btw.error}</text>}>
-                <markdown content={tab.btw.answer} syntaxStyle={style} fg={fg} conceal />
+                <markdown content={normalizeMarkdownLinks(tab.btw.answer)} syntaxStyle={style} fg={fg} conceal />
               </Show>
             </box>
           }>
             <scrollbox scrollX={false} scrollAcceleration={wheelScroll()} height={btwMaxHeight()} marginTop={1}>
               <Show when={!tab.btw.error} fallback={<text fg={red} wrapMode="word">{tab.btw.error}</text>}>
-                <markdown content={tab.btw.answer} syntaxStyle={style} fg={fg} conceal />
+                <markdown content={normalizeMarkdownLinks(tab.btw.answer)} syntaxStyle={style} fg={fg} conceal />
               </Show>
             </scrollbox>
           </Show>

@@ -1813,3 +1813,53 @@ test('@ mention autocompletes workspace files mid-prompt and ignores email addre
     rmSync(ws, { recursive: true, force: true })
   }
 })
+
+test('normalizeMarkdownLinks percent-encodes Chinese and spaced file:// links for OSC 8 without touching code blocks (#13)', async () => {
+  const { normalizeMarkdownLinks } = await import('../src/view')
+
+  // Chinese path + line fragment
+  expect(normalizeMarkdownLinks('[说明.md](file:///home/user/文档/说明.md#L10-L20)'))
+    .toBe('[说明.md](file:///home/user/%E6%96%87%E6%A1%A3/%E8%AF%B4%E6%98%8E.md#L10-L20)')
+
+  // Spaces + Chinese + balanced parentheses + optional link title
+  expect(normalizeMarkdownLinks('[笔记(1).md](file:///home/user/my notes/笔记(1).md "我的笔记")'))
+    .toBe('[笔记(1).md](file:///home/user/my%20notes/%E7%AC%94%E8%AE%B0(1).md "我的笔记")')
+
+  // Angle-bracketed destination
+  expect(normalizeMarkdownLinks('[文档.md](<file:///home/user/my notes/文档.md>)'))
+    .toBe('[文档.md](<file:///home/user/my%20notes/%E6%96%87%E6%A1%A3.md>)')
+
+  // Already percent-encoded URL is not double-encoded
+  const encoded = '[说明.md](file:///home/user/%E6%96%87%E6%A1%A3/%E8%AF%B4%E6%98%8E.md#L5)'
+  expect(normalizeMarkdownLinks(encoded)).toBe(encoded)
+
+  // Non-ASCII https URL is encoded, while invalid spaced https prose is untouched
+  expect(normalizeMarkdownLinks('[维基](https://zh.wikipedia.org/wiki/中文?a=1#节)'))
+    .toBe('[维基](https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87?a=1#%E8%8A%82)')
+  expect(normalizeMarkdownLinks('[x](https://example.com not a url)'))
+    .toBe('[x](https://example.com not a url)')
+
+  // Inline code and fenced code blocks are preserved verbatim
+  const withCode = [
+    '见 `[示例](file:///tmp/中文.md)` 和 [真链接](file:///tmp/中文.md)。',
+    '```markdown',
+    '[代码块](file:///tmp/中文.md)',
+    '```',
+    '~~~',
+    '[波浪块](file:///tmp/中文.md)',
+    '~~~',
+  ].join('\n')
+  expect(normalizeMarkdownLinks(withCode)).toBe([
+    '见 `[示例](file:///tmp/中文.md)` 和 [真链接](file:///tmp/%E4%B8%AD%E6%96%87.md)。',
+    '```markdown',
+    '[代码块](file:///tmp/中文.md)',
+    '```',
+    '~~~',
+    '[波浪块](file:///tmp/中文.md)',
+    '~~~',
+  ].join('\n'))
+
+  // Incomplete streaming link stays untouched until closed
+  expect(normalizeMarkdownLinks('[说明.md](file:///home/user/文档/说明.md'))
+    .toBe('[说明.md](file:///home/user/文档/说明.md')
+})
