@@ -2175,3 +2175,44 @@ test('AGY unlocks normal Enter when only background tasks remain and resets time
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('narrow-pane footer truncates mixed CJK generationStatus cleanly by display width (#15)', async () => {
+  const { formatGenerationStatus, truncateDisplayWidth } = await import('../src/app')
+
+  const clipped = truncateDisplayWidth('⠴ 等待工具中 (21m)', 11)
+  expect(Bun.stringWidth(clipped)).toBeLessThanOrEqual(11)
+  expect(clipped.endsWith('…')).toBe(true)
+  expect(clipped).not.toContain('sc')
+
+  const wide = formatGenerationStatus({ spinner: '⠴', label: '等待工具中 (21m)', elapsed: '21m 5s', stop: '双击 esc 停止', maxWidth: 60 })
+  expect(wide).toBe('⠴ 等待工具中 (21m) · 21m 5s · 双击 esc 停止')
+
+  const medium = formatGenerationStatus({ spinner: '⠴', label: '等待工具中 (21m)', elapsed: '21m 5s', stop: '双击 esc 停止', maxWidth: 30 })
+  expect(medium).toBe('⠴ 等待工具中 (21m) · 21m 5s')
+  expect(medium).not.toContain('双击 esc 停止')
+
+  const narrow = formatGenerationStatus({ spinner: '⠴', label: '等待工具中 (21m)', elapsed: '21m 5s', stop: '双击 esc 停止', maxWidth: 14 })
+  expect(Bun.stringWidth(narrow)).toBeLessThanOrEqual(14)
+  expect(narrow).not.toContain('sc 停止')
+
+  const tab = new Session('agy', process.cwd())
+  tab.state.phase = '生成中'
+  tab.state.phaseHint = '等待工具中 (21m)'
+  tab.state.generationStartedAt = Date.now() - 21 * 60_000
+  tab.state.usage = '476,371 / 1,048,576'
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd={process.cwd()} harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+    { width: 80, height: 20, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    const frame = ui.captureCharFrame()
+    expect(frame).toContain('476,371 / 1,048,576')
+    expect(frame).not.toContain('sc 停止')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    tab.close()
+  }
+})

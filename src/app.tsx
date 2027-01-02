@@ -33,6 +33,36 @@ const titles = {
 type Menu = keyof typeof titles
 const sources = [...harnesses, 'all'] as const
 type Source = typeof sources[number]
+
+export function truncateDisplayWidth(text: string, maxCols: number): string {
+  if (maxCols <= 0) return ''
+  if (Bun.stringWidth(text) <= maxCols) return text
+  if (maxCols === 1) return '…'
+  const limit = maxCols - 1
+  let out = '', width = 0
+  for (const ch of text) {
+    const w = Bun.stringWidth(ch)
+    if (width + w > limit) break
+    out += ch
+    width += w
+  }
+  return out.trimEnd() + '…'
+}
+
+export function formatGenerationStatus(opts: {
+  spinner: string; label: string; elapsed: string; stop: string; maxWidth: number
+}): string {
+  const { spinner, label, elapsed, stop, maxWidth } = opts
+  const candidates = [
+    `${spinner} ${[label, elapsed, stop].filter(Boolean).join(' · ')}`,
+    `${spinner} ${[label, elapsed].filter(Boolean).join(' · ')}`,
+    `${spinner} ${label}`,
+  ]
+  for (const text of candidates) {
+    if (Bun.stringWidth(text) <= maxWidth) return text
+  }
+  return truncateDisplayWidth(candidates.at(-1)!, maxWidth)
+}
 const sourceLabel = (source: Source) => source === 'all' ? '全部 Harness' : labels[source]
 
 export function App(props: { cwd: string; harness: Harness; workspace?: Workspace; onExit?: (workspace: Workspace) => void; service?: DeckClient }) {
@@ -1371,11 +1401,19 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   })
   const spinner = () => '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[Math.floor(now() / 100) % 10]
   const tabMark = (tab: Session) => tab.state.phase === '生成中' ? spinner() : (tab.state.phase || tab.state.backgroundTasks > 0) ? '◌' : tab.state.unread ? '●' : '·'
+  const footerStatusWidth = () => {
+    const w = size().width
+    const usageCols = w >= 72 && current().state.usage ? Bun.stringWidth(current().state.usage) + 2 : 0
+    const hintCols = Bun.stringWidth(hints()) + 2
+    return Math.max(8, w - 4 - usageCols - hintCols - 3)
+  }
   const generationStatus = () => {
     const s = current().state
     const elapsed = s.generationStartedAt ? formatDuration(now() - s.generationStartedAt) || '0.0s' : ''
     const stop = s.phaseHint.includes('Esc') || notice() || leader() || current().btw.question ? '' : '双击 esc 停止'
-    return `${spinner()} ${[s.phaseHint || s.phase, elapsed, stop].filter(Boolean).join(' · ')}`
+    return formatGenerationStatus({
+      spinner: spinner(), label: s.phaseHint || s.phase, elapsed, stop, maxWidth: footerStatusWidth(),
+    })
   }
   const nTabs = () => Math.max(1, Math.floor((size().width - 6) / 28))
   const from = () => Math.max(0, tabs().indexOf(current()) - nTabs() + 1)
@@ -1453,7 +1491,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       <Show when={leader() || notice()} fallback={
         <>
           <Show when={current().state.phase === '生成中'}>
-            <text fg={gold} flexShrink={1} wrapMode="none" truncate>{generationStatus()}</text>
+            <text fg={gold} flexShrink={0} wrapMode="none">{generationStatus()}</text>
           </Show>
           <Show when={current().state.phase !== '生成中' && current().state.backgroundTasks > 0}>
             <text fg={gold} flexShrink={0} wrapMode="none">{`◌ 后台任务 (${current().state.backgroundTasks})`}</text>
