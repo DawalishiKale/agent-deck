@@ -7,7 +7,7 @@ import * as openCode from '../src/opencode-api'
 import * as manage from '../src/manage'
 import { selectedPrompt } from '../src/agy-rewind'
 import { OpenCodePanels } from '../src/opencode-panels'
-import { agyReport, codexReport, Quota } from '../src/quota'
+import { agyReport, codexReport, Quota, tokpulseReport } from '../src/quota'
 import { photo } from '../src/images'
 import { harnesses, type Payload } from '../src/rpc'
 
@@ -249,6 +249,7 @@ test('OpenCode snapshots retain provider age, reject stale or foreign pushes and
   const pending = Promise.withResolvers<void>()
   const calls: Payload[] = []
   const api = spyOn(openCode, 'openCodeAPI').mockResolvedValue(async (path, input) => {
+    if (path.startsWith('rpc/tokpulse-quota/')) throw Error('OpenCode: 404', { cause: 'rpc.unavailable' })
     calls.push({ path, ...input })
     if (calls.length === 2) await pending.promise
     return { output: { snapshot: snapshot(calls.length, 90) } }
@@ -270,6 +271,53 @@ test('OpenCode snapshots retain provider age, reject stale or foreign pushes and
     expect(calls[2].sessionID).toBe('session')
     expect(quota.snapshot().loading).toBe(false)
     expect(quota.snapshot().limits[0].remaining).toBe(80)
+  } finally { quota.close(); api.mockRestore() }
+})
+
+test('OpenCode quota prefers tokpulse-quota RPC and maps accounts, windows, and loading state', async () => {
+  const checkedAt = Date.now() - 10_000
+  const calls: Payload[] = []
+  const api = spyOn(openCode, 'openCodeAPI').mockResolvedValue(async (path, input) => {
+    calls.push({ path, ...input })
+    return {
+      output: {
+        providers: [{
+          id: 'openai', label: 'OpenAI', checkedAt,
+          accounts: [
+            {
+              label: 'Personal', active: true, checkedAt,
+              rows: [
+                { label: '5h', value: '92% left', percentRemaining: 92, resetAt: checkedAt + 3600_000, summary: true },
+                { label: 'Weekly', value: '82% left', percentRemaining: 82, resetAt: checkedAt + 86400_000, summary: true },
+                { label: 'Plan', value: 'Plus' },
+              ],
+            },
+            { label: 'Hidden', panelOnly: true, error: 'ignored', rows: [{ label: '5h', value: '10%', percentRemaining: 10 }] },
+          ],
+        }],
+      },
+    }
+  })
+  const quota = new Quota('opencode')
+  try {
+    await quota.refresh('/tmp', 'open', 'session')
+    await quota.refresh('/tmp', 'manual', 'session')
+    expect(calls).toHaveLength(2)
+    expect(calls[0].path).toContain('rpc/tokpulse-quota/read?')
+    expect(calls[0].refresh).toBe(false)
+    expect(calls[1].refresh).toBe(true)
+    const snap = quota.snapshot()
+    expect(snap.loading).toBe(false)
+    expect(snap.error).toBeUndefined()
+    expect(snap.updated).toBe(checkedAt)
+    expect(snap.plugin?.server).toBe('tokpulse-quota')
+    expect(snap.limits.map(l => [l.group, l.window, l.remaining])).toEqual([
+      ['OpenAI (Personal)', '5h', 92],
+      ['OpenAI (Personal)', '7d', 82],
+    ])
+    const loadingSnap = tokpulseReport({ providers: [{ id: 'openai', label: 'OpenAI', loading: true, accounts: [] }] })
+    expect(loadingSnap.loading).toBe(true)
+    expect(loadingSnap.limits).toEqual([])
   } finally { quota.close(); api.mockRestore() }
 })
 

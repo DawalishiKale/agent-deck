@@ -45,6 +45,33 @@ function mergeCodex(previous: Report, patch: Payload): Report {
   return { ...codexReport({ rateLimitsByLimitId: { ...previous.buckets, [id]: bucket } }), note: previous.note }
 }
 
+export function tokpulseReport(snapshot: Payload): Report {
+  const limits: Limit[] = []
+  let updated: number | undefined, loading = false, error: string | undefined
+  for (const p of snapshot.providers ?? []) {
+    if (p.loading) loading = true
+    if (p.error) error = '部分额度刷新失败'
+    for (const a of p.accounts ?? []) {
+      if (a.panelOnly) continue
+      if (a.error) error = '部分额度刷新失败'
+      const checked = Number.isFinite(a.checkedAt) ? a.checkedAt : p.checkedAt
+      const group = a.label && a.label !== p.label ? `${p.label} (${a.label})` : p.label
+      for (const r of a.rows ?? []) {
+        if (!Number.isFinite(r.percentRemaining)) continue
+        if (Number.isFinite(checked)) updated = Math.min(updated ?? Infinity, checked)
+        const key = typeof r.label === 'string' ? r.label.toLowerCase() : ''
+        limits.push({
+          group, window: periods[key] ?? r.label,
+          remaining: percent(r.percentRemaining), reset: Number.isFinite(r.resetAt) ? r.resetAt : undefined,
+        })
+      }
+    }
+  }
+  return { limits, updated, loading, error, plugin: {
+    server: 'tokpulse-quota', revision: 0, refreshing: loading,
+  } }
+}
+
 function pluginReport(snapshot: Payload): Report {
   const limits: Limit[] = []
   let updated: number | undefined, loading = false, error: string | undefined
@@ -89,6 +116,12 @@ export async function readQuota(source: Source, cwd: string, signal: AbortSignal
   if (source === 'opencode') {
     const api = await openCodeAPI(signal)
     const refresh = reason === 'turn' || reason === 'manual'
+    try {
+      const result = await api('rpc/tokpulse-quota/read' + locationQuery(cwd), { refresh })
+      return tokpulseReport(result.output)
+    } catch (e) {
+      if (!(e instanceof Error && e.cause === 'rpc.unavailable')) throw e
+    }
     const result = await api('rpc/slkiser.opencode-quota/' + (refresh ? 'refresh' : 'snapshot') + locationQuery(cwd),
       { sessionID: sessionID || undefined, reason: refresh ? reason : undefined })
     return pluginReport(result.output.snapshot)
@@ -226,6 +259,19 @@ export class Quota {
       for (const patch of this.patches) report = mergeCodex(report, patch)
       if (!report.plugin) report.updated = this.patches.length ? previous.updated : report.updated ?? Date.now()
       set({ ...report, note: report.note || (!report.limits.length && !report.loading ? '后端未提供额度' : undefined) })
+      if (report.plugin?.server === 'tokpulse-quota' && report.loading) {
+        if (this.retryCount < 8) {
+          this.retryCount++
+          clearTimeout(this.retryTimer)
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined
+            void this.refresh(cwd, 'poll', sessionID)
+          }, 1500)
+          this.retryTimer.unref?.()
+        }
+      } else if (report.plugin?.server === 'tokpulse-quota') {
+        this.retryCount = 0
+      }
     } catch (e) {
       if (!controller.signal.aborted && !this.patches.length) {
         if (!snapshot) this.failedAt = Date.now()
