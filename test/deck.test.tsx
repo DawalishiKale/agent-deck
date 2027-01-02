@@ -1913,3 +1913,60 @@ test('readTranscriptTailLines and agyTrailingError read only the file tail safel
     rmSync(appData, { recursive: true, force: true })
   }
 })
+
+test('checkStale and ToolGroup scope active tools to the current turn and treat cancelled tools as terminal (#21)', async () => {
+  const { activeTurnTools, isCancelledToolStatus, isTerminalToolStatus } = await import('../src/session')
+  expect(isCancelledToolStatus('cancelled')).toBe(true)
+  expect(isCancelledToolStatus('aborted')).toBe(true)
+  expect(isTerminalToolStatus('cancelled')).toBe(true)
+  expect(isTerminalToolStatus('declined')).toBe(true)
+  expect(isTerminalToolStatus('in_progress')).toBe(false)
+
+  // Earlier turn left an orphaned in_progress tool and a cancelled tool; latest turn has no running tools
+  const tab = new Session('agy', process.cwd())
+  tab.state.messages = [
+    { kind: 'user', text: 'first turn' },
+    { kind: 'tool', id: 't1', text: '$ sleep 100', status: 'in_progress' },
+    { kind: 'tool', id: 't2', text: '$ ls', status: 'cancelled' },
+    { kind: 'assistant', text: 'interrupted' },
+    { kind: 'user', text: 'second turn' },
+    { kind: 'tool', id: 't3', text: '$ echo hi', status: 'cancelled' },
+  ]
+  expect(activeTurnTools(tab.state.messages)).toEqual([])
+  tab.state.phase = '生成中'
+  ;(tab as any).lastActivityAt = Date.now() - 125_000
+  tab.checkStale()
+  expect(tab.state.phaseHint).toBe('静默等待中 (2m)')
+
+  // Adding a genuinely running tool in the current turn switches hint to 等待工具中
+  tab.state.messages.push({ kind: 'tool', id: 't4', text: '$ bun test', status: 'in_progress' })
+  tab.checkStale()
+  expect(tab.state.phaseHint).toBe('等待工具中 (2m)')
+
+  // In hide mode, cancelled tools collapse instead of rendering permanently expanded
+  tab.state.phase = ''
+  tab.state.toolDisplay = 'hide'
+  tab.state.messages = [
+    { kind: 'user', text: 'run' },
+    { kind: 'tool', id: 'c1', text: '$ aborted-cmd', status: 'cancelled' },
+    { kind: 'assistant', text: 'done' },
+  ]
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd={process.cwd()} harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+    { width: 100, height: 22, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    expect(ui.captureCharFrame()).not.toContain('aborted-cmd')
+    tab.state.toolDisplay = 'full'
+    await ui.renderOnce()
+    const fullFrame = ui.captureCharFrame()
+    expect(fullFrame).toContain('○')
+    expect(fullFrame).toContain('cancelled')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+    tab.close()
+  }
+})

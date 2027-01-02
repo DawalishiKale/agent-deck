@@ -5,7 +5,7 @@ import { SyntaxStyle, type ScrollAcceleration, type ScrollBoxRenderable, type Te
 import { oneLine, short } from './history'
 import { labels } from './rpc'
 import { localTime, type Quota } from './quota'
-import { messagePhotos, type Session, type Message, type ThinkingDisplay, type ThoughtPart, type ToolDisplay } from './session'
+import { isCancelledToolStatus, messagePhotos, type Session, type Message, type ThinkingDisplay, type ThoughtPart, type ToolDisplay } from './session'
 import type { Photo } from './images'
 
 export const bg = '#0a0a0a', panel = '#161616', soft = '#212121', fg = '#ededed', dim = '#929292'
@@ -213,19 +213,24 @@ export function summarizeTools(items: Message[]): { category: ToolCategory; coun
   return out
 }
 
+function isCollapsibleToolStatus(status?: string): boolean {
+  return status === 'completed' || isCancelledToolStatus(status)
+}
+
 function ToolRow(props: { message: Message; expandKey: string; expanded: Record<string, boolean>; onToggle: (key: string) => void; indent?: number }) {
   const m = props.message
   const open = () => !!props.expanded[props.expandKey]
   const info = createMemo(() => classifyTool(m))
-  const dotColor = () => m.status === 'failed' ? red : m.status === 'completed' ? mint : gold
-  const verbColor = () => m.status === 'failed' ? red : gold
+  const cancelled = () => isCancelledToolStatus(m.status)
+  const dotColor = () => m.status === 'failed' ? red : m.status === 'completed' ? mint : cancelled() ? dim : gold
+  const verbColor = () => m.status === 'failed' ? red : cancelled() ? dim : gold
   return <box flexShrink={0} paddingLeft={props.indent ?? 1} paddingRight={1}>
     <box onMouseDown={e => { e.preventDefault(); e.stopPropagation(); props.onToggle(props.expandKey) }}>
       <text selectable={false} fg={dim} wrapMode="word">
-        <span style={{ fg: dotColor() }}>{'● '}</span>
+        <span style={{ fg: dotColor() }}>{cancelled() ? '○ ' : '● '}</span>
         <span style={{ fg: verbColor() }}><b>{info().category}</b></span>
         {` (${info().label.slice(0, open() ? 400 : 100)})`}
-        {m.status === 'failed' ? <span style={{ fg: red }}>{' failed'}</span> : ''}
+        {m.status === 'failed' ? <span style={{ fg: red }}>{' failed'}</span> : cancelled() ? <span style={{ fg: dim }}>{' cancelled'}</span> : ''}
         {m.detail ? <span style={{ fg: dim }}>{open() ? ' ▾' : ' ▸'}</span> : ''}
       </text>
     </box>
@@ -240,8 +245,8 @@ function ToolRow(props: { message: Message; expandKey: string; expanded: Record<
 
 function ToolGroup(props: { items: { index: number; message: Message }[]; groupKey: string; expanded: Record<string, boolean>; onToggle: (key: string) => void; mode: ToolDisplay }) {
   const open = () => !!props.expanded[props.groupKey]
-  const completed = createMemo(() => props.items.filter(x => x.message.status === 'completed'))
-  const special = createMemo(() => props.items.filter(x => x.message.status !== 'completed'))
+  const completed = createMemo(() => props.items.filter(x => isCollapsibleToolStatus(x.message.status)))
+  const special = createMemo(() => props.items.filter(x => !isCollapsibleToolStatus(x.message.status)))
   const summaries = createMemo(() => summarizeTools(completed().map(x => x.message)))
 
   return <box flexShrink={0}>
@@ -319,10 +324,10 @@ export function windowOffset(messages: Message[], end: number, targetItems: numb
       items++
       continue
     }
-    let hasVisible = toolDisplay === 'compact' || messages[i].status !== 'completed'
+    let hasVisible = toolDisplay === 'compact' || !isCollapsibleToolStatus(messages[i].status)
     while (i > floor && messages[i - 1].kind === 'tool') {
       i--
-      if (messages[i].status !== 'completed') hasVisible = true
+      if (!isCollapsibleToolStatus(messages[i].status)) hasVisible = true
     }
     if (hasVisible) items++
   }

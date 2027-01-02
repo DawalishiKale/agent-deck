@@ -27,6 +27,31 @@ export type Message = {
   historyImages?: ReturnType<typeof deferredPhoto>[]
   thoughts?: ThoughtPart[]
 }
+const CANCELLED_TOOL_STATUSES = new Set(['cancelled', 'canceled', 'aborted', 'declined'])
+
+export function isCancelledToolStatus(status?: string): boolean {
+  return !!status && CANCELLED_TOOL_STATUSES.has(status.toLowerCase())
+}
+
+export function isTerminalToolStatus(status?: string): boolean {
+  if (!status) return false
+  const s = status.toLowerCase()
+  return s === 'completed' || s === 'failed' || CANCELLED_TOOL_STATUSES.has(s)
+}
+
+export function activeTurnTools(messages: Message[]): Message[] {
+  let start = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].kind === 'user') { start = i + 1; break }
+  }
+  const active: Message[] = []
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i]
+    if (m.kind === 'tool' && !isTerminalToolStatus(m.status)) active.push(m)
+  }
+  return active
+}
+
 export function messagePhotos(m: Message) {
   return m.historyImages?.map(load => load()).filter((p): p is Photo => !!p) ?? m.images
 }
@@ -183,7 +208,7 @@ export class Session {
     const elapsed = now - this.lastActivityAt
     if (elapsed < this.staleThresholdMs) return
     const mins = Math.max(1, Math.floor(elapsed / 60_000))
-    const pendingTool = s.messages.some(m => m.kind === 'tool' && m.status !== 'completed' && m.status !== 'failed')
+    const pendingTool = activeTurnTools(s.messages).length > 0
     s.phaseHint = pendingTool ? `等待工具中 (${mins}m)` : `静默等待中 (${mins}m)`
   }
   private stopTranscriptWatch() {
