@@ -2216,3 +2216,48 @@ test('narrow-pane footer truncates mixed CJK generationStatus cleanly by display
     tab.close()
   }
 })
+
+test('service mode allows closing a running tab by detaching without stopping the hosted task', async () => {
+  const { RemoteSession } = await import('../src/service-client')
+  const calls: string[] = []
+  const fakeClient = {
+    tabs: new Map<string, any>(),
+    serverVersion: '0.2.1',
+    call: async (op: string) => { calls.push(op); return {} },
+    close: () => {},
+  } as any
+
+  const tab1 = new RemoteSession(fakeClient, 'agy', process.cwd())
+  tab1.state.id = 'hosted-train-1'
+  tab1.state.title = 'Training Job'
+  tab1.state.phase = '生成中'
+  fakeClient.tabs.set(tab1.serviceKey!, tab1)
+
+  const tab2 = new RemoteSession(fakeClient, 'agy', process.cwd())
+  tab2.state.id = 'hosted-idle-2'
+  tab2.state.title = 'Other Tab'
+  fakeClient.tabs.set(tab2.serviceKey!, tab2)
+
+  const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+  const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+  const ui = await testRender(() => <App cwd={process.cwd()} harness="agy" service={fakeClient}
+    workspace={{ tabs: [tab1, tab2], active: 0, sidebar: false }} />,
+    { width: 100, height: 22, kittyKeyboard: true })
+  try {
+    await ui.renderOnce()
+    // Close the running tab via /close — should detach (release) without blocking or calling stop
+    await ui.mockInput.typeText('/close')
+    ui.mockInput.pressEnter()
+    await Bun.sleep(20)
+    await ui.renderOnce()
+    expect(calls).toContain('release')
+    expect(calls).not.toContain('stop')
+    const frame = ui.captureCharFrame()
+    expect(frame).toContain('任务仍在后台继续运行')
+    expect(frame).toContain('Other Tab')
+  } finally {
+    ui.renderer.destroy()
+    commands.mockRestore()
+    refresh.mockRestore()
+  }
+})

@@ -331,6 +331,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   function performClose(replace: boolean, target: Session, preserveGroup = false) {
     const all = tabs(), index = all.indexOf(target)
     if (index < 0) return
+    const wasRunning = !!target.state.phase || target.state.backgroundTasks > 0
     const left = all.filter(t => t !== target)
     if (replace || !left.length) left.splice(index, 0, fresh(target.cwd, target.harness))
     if (target.state.id) catalogs.find(c => c.harness === target.harness)?.invalidate()
@@ -340,11 +341,13 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     target.close({ preserveGroup })
     closed.unshift(target); closed.length = Math.min(10, closed.length)
     if (replace) notify('已切换到空白会话 · Ctrl+X R 恢复上一会话')
+    else if (service && wasRunning) notify('已关闭标签页，任务仍在后台继续运行 · Ctrl+X R 或 /session 可重新查看')
   }
   function close(replace = false, target: Session = current()) {
     const all = tabs(), index = all.indexOf(target)
     if (index < 0) return
-    if (target.state.phase || target.state.attaching) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
+    if (target.state.attaching || target.state.rewindStage) { notify('请等待当前操作结束'); return }
+    if (!service && target.state.phase) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
     if (!service && target.hasBackgroundTasks) {
       setConfirm({
         title: '该会话仍有运行中的后台任务',
@@ -365,7 +368,8 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     const existing = tabs().find(t => tab.state.id && t.harness === tab.harness && t.state.id === tab.state.id)
     if (existing) return focus(existing)
     focus(tab)
-    if (tab.state.id) void tab.resume()
+    if (tab instanceof RemoteSession) void tab.reattach()
+    else if (tab.state.id) void tab.resume()
   }
   function chooseHarness(cwd = '') { setNewProject(cwd); show('harness') }
   function switchHarness(h: Harness) {
