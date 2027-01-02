@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { discover, ensure, RemoteSession, type DeckClient } from '../src/service-client'
+import { discover, ensure, manageService, RemoteSession, type DeckClient } from '../src/service-client'
 import { endpoint } from '../src/service-wire'
 import { restoreLast, saveLast } from '../src/restart'
 import pkg from '../package.json'
@@ -76,6 +76,42 @@ test('one execution survives disconnect; independent viewers rejoin, protect dra
       service.close()
     }
     for (const client of clients) client.close()
+    for (const [name, value] of Object.entries(saved)) {
+      if (value == null) delete process.env[name]
+      else process.env[name] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15000)
+
+test('deck service restart handles ECONNRESET and shutdown handover cleanly across repeated restarts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'deck-restart-'))
+  const saved = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }
+  try {
+    Object.assign(process.env, { XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: dir })
+    const first = await ensure()
+    const pid1 = (await first.status()).pid
+    first.close()
+
+    await manageService('restart')
+    const second = await discover()
+    expect(second).toBeDefined()
+    const pid2 = (await second!.status()).pid
+    expect(pid2).not.toBe(pid1)
+    second!.close()
+
+    await manageService('restart')
+    const third = await discover()
+    expect(third).toBeDefined()
+    const pid3 = (await third!.status()).pid
+    expect(pid3).not.toBe(pid2)
+    third!.close()
+  } finally {
+    const service = process.env.XDG_RUNTIME_DIR === dir ? await discover().catch(() => undefined) : undefined
+    if (service) {
+      await service.call('shutdown').catch(() => {})
+      service.close()
+    }
     for (const [name, value] of Object.entries(saved)) {
       if (value == null) delete process.env[name]
       else process.env[name] = value

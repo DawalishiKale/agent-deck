@@ -49,19 +49,32 @@ export class DeckClient {
   close() { this.closing = true; this.socket.end() }
 }
 
+const TRANSIENT_CONNECT_ERRORS = new Set(['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE'])
+
+function isTransientHandshakeError(error: unknown) {
+  if (!(error instanceof Error)) return false
+  const code = (error as NodeJS.ErrnoException).code
+  if (code && TRANSIENT_CONNECT_ERRORS.has(code)) return true
+  return error.message.includes('服务正在停止') || error.message.includes('服务连接已断开')
+}
+
 export async function discover() {
   const path = endpoint()
   const socket = createConnection(path)
   const ok = await new Promise<boolean>((resolve, reject) => {
     socket.once('connect', () => resolve(true))
     socket.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') resolve(false)
+      if (error.code && TRANSIENT_CONNECT_ERRORS.has(error.code)) resolve(false)
       else reject(error)
     })
   })
   if (!ok) return
   const client = new DeckClient(socket)
-  try { await client.status(); return client } catch (error) { client.close(); throw error }
+  try { await client.status(); return client } catch (error) {
+    client.close()
+    if (isTransientHandshakeError(error)) return
+    throw error
+  }
 }
 
 export const isCompiled = import.meta.dir.startsWith('/$bunfs/')
