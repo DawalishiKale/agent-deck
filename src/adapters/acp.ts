@@ -48,7 +48,8 @@ export abstract class AcpAdapter {
   async send(rpc: Rpc, { text, images }: Input): Promise<SendResult> {
     const blocks = images.map(image => imageBlock(image, false))
     const prompt = text ? [{ type: 'text', text }, ...blocks] : blocks
-    const result = await rpc.call('session/prompt', { sessionId: this.ctx.state.id, prompt }, 0)
+    const result = await rpc.call('session/prompt', { sessionId: this.ctx.state.id, prompt }, 0, 'session/prompt')
+    if (result?.superseded) return {}
     if (result?.stopReason === 'cancelled') return { interrupted: true }
     const error = typeof result?.error === 'string' ? result.error : result?.error?.message
     if (error) return { error: String(error) }

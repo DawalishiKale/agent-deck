@@ -9,7 +9,7 @@ import { deferredPhoto, type Photo } from './images'
 import { createAdapter, type AdapterEvent, type HarnessAdapter, type Input, type ReloadAfterCommit } from './adapters'
 
 export { deferredPhoto }
-export { agyTranscriptPath, agyTrailingError, deferredPhotoFile, hydrateAgyImages, hydrateAgyImagesAsync, readTranscriptTailLines } from './adapters/agy'
+export { agyTranscriptPath, agyTranscriptTailState, agyTrailingError, deferredPhotoFile, hydrateAgyImages, hydrateAgyImagesAsync, readTranscriptTailLines } from './adapters/agy'
 export { codexAccess } from './adapters/codex'
 export type ToolDisplay = 'compact' | 'full' | 'hide'
 export type ThinkingDisplay = 'summary' | 'full' | 'off'
@@ -112,6 +112,8 @@ export class Session {
   private transcriptTimer?: ReturnType<typeof setTimeout>
   private deferredSync?: ReturnType<typeof setTimeout>
   private lastTranscriptSyncAt = 0
+  private turnBaseStep = -1
+  private turnHadAssistantOutput = false
   private transcriptSig = ''
   private transcriptQuietUntil = 0
   private tools = new Map<string, number>()
@@ -196,11 +198,12 @@ export class Session {
     this.lastActivityAt = Date.now()
     if (!this.cancelRequested && this.state.phaseHint) this.state.phaseHint = ''
   }
-  private startActivityMonitor() {
+  private startActivityMonitor(forceReset = false) {
     this.lastActivityAt = Date.now()
-    // A native start event can follow the local submit for the same turn.
+    // Reset timer on handoff turns, while keeping the initial start when a native
+    // started event follows the same local submit.
+    if (forceReset || !this.activityTimer) this.state.generationStartedAt = this.lastActivityAt
     if (this.activityTimer) return
-    this.state.generationStartedAt = this.lastActivityAt
     this.activityTimer = setInterval(() => this.checkStale(), this.staleCheckIntervalMs)
     this.activityTimer.unref?.()
   }
@@ -208,9 +211,33 @@ export class Session {
     if (this.activityTimer) { clearInterval(this.activityTimer); this.activityTimer = undefined }
     this.state.generationStartedAt = 0
   }
+  private checkBackgroundIdle() {
+    const s = this.state
+    if (s.phase !== '生成中' || this.cancelRequested || !s.id) return false
+    const inspected = this.adapter.inspectActiveTranscript?.(s.id)
+    if (!inspected) return false
+    if (inspected.hint) { s.phaseHint = inspected.hint; return false }
+    const stepAdvanced = inspected.lastStepIndex != null && inspected.lastStepIndex >= 0
+      ? inspected.lastStepIndex > this.turnBaseStep
+      : this.turnHadAssistantOutput
+    const count = Math.max(inspected.runningBackgroundCount ?? 0, activeTurnTools(s.messages).length)
+    if (inspected.replyDoneWithBackground && stepAdvanced && count > 0) {
+      this.flushText()
+      this.stopActivityMonitor()
+      this.cancelRequested = false
+      s.backgroundTasks = count
+      s.phase = ''
+      s.phaseHint = ''
+      s.unread = true
+      this.onQuotaStep?.()
+      return true
+    }
+    return false
+  }
   checkStale(now = Date.now()) {
     const s = this.state
     if (s.phase !== '生成中' || this.cancelRequested || !this.lastActivityAt) return
+    if (this.checkBackgroundIdle()) return
     const elapsed = now - this.lastActivityAt
     if (elapsed < this.staleThresholdMs) return
     const mins = Math.max(1, Math.floor(elapsed / 60_000))
@@ -251,11 +278,19 @@ export class Session {
     if (Date.now() < this.transcriptQuietUntil) return
     const s = this.state
     if (!s.phase) {
-      if (s.backgroundTasks > 0) return
+      if (s.backgroundTasks > 0) {
+        const inspected = this.adapter.inspectActiveTranscript?.(s.id)
+        if (inspected && (inspected.runningBackgroundCount ?? 0) === 0 && activeTurnTools(s.messages).length === 0) {
+          s.backgroundTasks = 0
+        }
+        return
+      }
       void this.sync()
     } else if (s.phase === '生成中' && !this.cancelRequested) {
-      const hint = this.adapter.activeTranscriptHint?.(this.state.id)
-      if (hint) s.phaseHint = hint
+      if (!this.checkBackgroundIdle()) {
+        const hint = this.adapter.activeTranscriptHint?.(this.state.id)
+        if (hint) s.phaseHint = hint
+      }
     }
   }
   async sync() {
@@ -363,12 +398,22 @@ export class Session {
   event(method: string, p: Payload) {
     const owner = p.sessionId ?? p.threadId
     if (this.state.id && owner && owner !== this.state.id) return
+    if (!this.replay && !this.state.phase && this.state.backgroundTasks > 0 && method === 'session/update') {
+      const kind = p.update?.sessionUpdate
+      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' || kind === 'tool_call') {
+        this.state.phase = '生成中'
+        this.startActivityMonitor(true)
+      }
+    }
     if (!this.replay && this.state.phase === '生成中') this.touchActivity()
     this.adapter.event(method, p, !!this.replay)
   }
   private receive(e: AdapterEvent) {
     if (e.type === 'limits') return this.onRateLimits?.(e.limits)
-    if (e.type === 'stream') return this.stream(e.text, e.id, e.thought)
+    if (e.type === 'stream') {
+      if (!this.replay && !e.thought) this.turnHadAssistantOutput = true
+      return this.stream(e.text, e.id, e.thought)
+    }
     this.flushText()
     const s = this.state
     switch (e.type) {
@@ -551,7 +596,12 @@ export class Session {
     } finally { s.phase = '' }
   }
 
-  send(text: string, images: Photo[] = []) { return this.submit({ text, images }) }
+  send(text: string, images: Photo[] = []) {
+    if (this.harness === 'agy' && this.connected && this.rpc && this.state.backgroundTasks > 0 && !this.state.phase) {
+      return this.submit({ text, images }, this.rpc)
+    }
+    return this.submit({ text, images })
+  }
   private submit(input: Input, handoff?: Rpc) {
     return this.run(async (rpc, generation) => {
       const s = this.state
@@ -560,8 +610,11 @@ export class Session {
         await this.adapter.beforeSend()
         if (generation !== this.generation || this.rpc !== rpc) return
       }
+      const baseline = s.id ? this.adapter.inspectActiveTranscript?.(s.id) : undefined
+      this.turnBaseStep = baseline?.lastStepIndex ?? -1
+      this.turnHadAssistantOutput = false
       s.phase = '生成中'; s.phaseHint = ''
-      this.startActivityMonitor()
+      this.startActivityMonitor(!!handoff)
       this.log.push({ kind: 'user', ...input, previousTurn: this.lastTurn })
       const prompt = this.log.at(-1)!
       const result = await this.adapter.send(rpc, input)
@@ -576,6 +629,7 @@ export class Session {
         return
       }
       this.flushText()
+      s.backgroundTasks = 0
       const file = s.id && this.adapter.transcriptPath?.(s.id)
       if (file) {
         this.transcriptSig = fileSig(file)

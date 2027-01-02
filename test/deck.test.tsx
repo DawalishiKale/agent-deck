@@ -2024,12 +2024,13 @@ test('idle AGY transcript sync reuses existing RPC without killing it and respec
 
     // While background tasks are active, idle transcript writes do not kill or reload the RPC
     tab.state.backgroundTasks = 1
-    writeFileSync(logFile, '{"step":1}\n{"step":2}\n{"step":3}\n')
+    writeFileSync(logFile, '{"step_index":1}\n{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: bg-sync-1"}\n')
     tab.handleTranscriptChange()
     await Bun.sleep(20)
     expect(spawns).toBe(1)
     expect(loads).toBe(2)
     expect(closeCalls.length).toBe(0)
+    expect(tab.state.backgroundTasks).toBe(1)
 
     // TUI guard: clicking close or running /reload while backgroundTasks > 0 opens a confirmation dialog
     const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
@@ -2052,6 +2053,120 @@ test('idle AGY transcript sync reuses existing RPC without killing it and respec
       refresh.mockRestore()
     }
   } finally {
+    tab.close()
+    if (prev == null) delete process.env.AGY_APP_DATA_DIR
+    else process.env.AGY_APP_DATA_DIR = prev
+    if (prevCache == null) delete process.env.XDG_CACHE_HOME
+    else process.env.XDG_CACHE_HOME = prevCache
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('AGY unlocks normal Enter when only background tasks remain and resets timer/pending on handoff (#14, #20)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'deck-agy-bg-'))
+  const prev = process.env.AGY_APP_DATA_DIR
+  const prevCache = process.env.XDG_CACHE_HOME
+  process.env.AGY_APP_DATA_DIR = root
+  process.env.XDG_CACHE_HOME = root
+  const id = 'agy-bg-1'
+  const logDir = join(root, 'brain', id, '.system_generated', 'logs')
+  const logFile = join(logDir, 'transcript.jsonl')
+  mkdirSync(logDir, { recursive: true })
+  writeFileSync(logFile, JSON.stringify({ step_index: 1, type: 'USER_INPUT', status: 'DONE', content: 'init' }) + '\n')
+
+  const pendingPrompts = new Map<string, (p: Payload) => void>()
+  const sentPrompts: string[] = []
+  let activePromptCalls = 0
+  let quotaSteps = 0
+
+  const tab = new Session('agy', '/tmp')
+  tab.transcriptGraceMs = 0
+  tab.onQuotaStep = () => { quotaSteps++ }
+  tab.acquire = () => ({
+    onEvent: () => {},
+    onRequest: () => undefined,
+    onExit: () => {},
+    init: async () => ({}),
+    notify: () => {},
+    close: () => {},
+    call: async (method: string, params: Payload, _timeout?: number, supersedeKey?: string) => {
+      if (method === 'session/load') return { sessionId: id }
+      if (method === 'session/prompt') {
+        const text = params.prompt?.[0]?.text ?? ''
+        sentPrompts.push(text)
+        if (supersedeKey && pendingPrompts.has(supersedeKey)) {
+          pendingPrompts.get(supersedeKey)!({ superseded: true })
+          pendingPrompts.delete(supersedeKey)
+        }
+        activePromptCalls++
+        try {
+          return await new Promise<Payload>(resolve => {
+            pendingPrompts.set(supersedeKey ?? String(sentPrompts.length), resolve)
+          })
+        } finally { activePromptCalls-- }
+      }
+      return {}
+    },
+  }) as any
+
+  try {
+    tab.state.id = id
+    await tab.resume()
+
+    // Start turn 1 that launches a background task and finishes replying while session/prompt stays open
+    const turn1 = tab.send('start background job')
+    await Bun.sleep(10)
+    expect(tab.state.phase).toBe('生成中')
+    tab.state.generationStartedAt = Date.now() - 120_000
+    const oldStartedAt = tab.state.generationStartedAt
+
+    tab.event('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: '$ train.py', status: 'in_progress' } })
+    tab.event('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '任务已在后台启动' } } })
+
+    writeFileSync(logFile, [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', status: 'DONE', content: 'init' }),
+      JSON.stringify({ step_index: 2, type: 'USER_INPUT', status: 'DONE', content: 'start background job' }),
+      JSON.stringify({ step_index: 3, type: 'GENERIC', status: 'RUNNING', content: 'Tool is running as a background task with task id: agy-bg-1/task-1' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', content: '任务已在后台启动' }),
+    ].join('\n') + '\n')
+
+    tab.handleTranscriptChange()
+    expect(tab.state.phase).toBe('')
+    expect(tab.state.backgroundTasks).toBe(1)
+    expect(quotaSteps).toBeGreaterThanOrEqual(1)
+
+    // Normal send() while backgroundTasks > 0 sends immediately via handoff (does not queue),
+    // resets generationStartedAt, and resolves superseded turn1 without leaking pending prompts (#14, #20)
+    const turn2 = tab.send('follow up question')
+    await Bun.sleep(10)
+    expect(sentPrompts).toEqual(['start background job', 'follow up question'])
+    expect(tab.state.queued).toHaveLength(0)
+    expect(tab.state.phase).toBe('生成中')
+    expect(tab.state.generationStartedAt).toBeGreaterThan(oldStartedAt)
+    // Turn 1's superseded promise settles cleanly instead of hanging forever
+    await turn1
+    expect(activePromptCalls).toBe(1)
+
+    // Explicit steer() handoff also resets generationStartedAt and settles turn 2
+    tab.state.generationStartedAt = Date.now() - 60_000
+    const turn2Started = tab.state.generationStartedAt
+    const turn3 = tab.steer('urgent steer')
+    await Bun.sleep(10)
+    expect(sentPrompts).toEqual(['start background job', 'follow up question', 'urgent steer'])
+    expect(tab.state.generationStartedAt).toBeGreaterThan(turn2Started)
+    await turn2
+    expect(activePromptCalls).toBe(1)
+
+    // Complete turn 3 -> clears backgroundTasks
+    pendingPrompts.get('session/prompt')?.({ stopReason: 'end_turn' })
+    await turn3
+    expect(tab.state.phase).toBe('')
+    expect(tab.state.backgroundTasks).toBe(0)
+  } finally {
+    pendingPrompts.get('session/prompt')?.({ stopReason: 'cancelled' })
     tab.close()
     if (prev == null) delete process.env.AGY_APP_DATA_DIR
     else process.env.AGY_APP_DATA_DIR = prev

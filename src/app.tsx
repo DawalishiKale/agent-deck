@@ -1370,7 +1370,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     onCleanup(() => clearInterval(clock))
   })
   const spinner = () => '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[Math.floor(now() / 100) % 10]
-  const tabMark = (tab: Session) => tab.state.phase === '生成中' ? spinner() : tab.state.phase ? '◌' : tab.state.unread ? '●' : '·'
+  const tabMark = (tab: Session) => tab.state.phase === '生成中' ? spinner() : (tab.state.phase || tab.state.backgroundTasks > 0) ? '◌' : tab.state.unread ? '●' : '·'
   const generationStatus = () => {
     const s = current().state
     const elapsed = s.generationStartedAt ? formatDuration(now() - s.generationStartedAt) || '0.0s' : ''
@@ -1454,6 +1454,9 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
         <>
           <Show when={current().state.phase === '生成中'}>
             <text fg={gold} flexShrink={1} wrapMode="none" truncate>{generationStatus()}</text>
+          </Show>
+          <Show when={current().state.phase !== '生成中' && current().state.backgroundTasks > 0}>
+            <text fg={gold} flexShrink={0} wrapMode="none">{`◌ 后台任务 (${current().state.backgroundTasks})`}</text>
           </Show>
           <Show when={current().state.phase !== '生成中' && size().width >= 48}>
             <text fg={dim} flexShrink={1} wrapMode="none" truncate onMouseDown={() => browse()}>{short(current().cwd)}</text>

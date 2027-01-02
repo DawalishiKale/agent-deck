@@ -58,6 +58,49 @@ export function readTranscriptTailLines(file: string, maxLines = 8, initialBytes
   }
 }
 
+export type AgyTranscriptTailState = {
+  error?: string
+  replyDoneWithBackground: boolean
+  runningBackgroundCount: number
+  lastStepIndex: number
+}
+
+export function agyTranscriptTailState(id: string): AgyTranscriptTailState {
+  if (!id) return { replyDoneWithBackground: false, runningBackgroundCount: 0, lastStepIndex: -1 }
+  const lines = readTranscriptTailLines(agyTranscriptPath(id), 32)
+  if (!lines.length) return { replyDoneWithBackground: false, runningBackgroundCount: 0, lastStepIndex: -1 }
+  const entries: Payload[] = []
+  for (const line of lines) {
+    try { entries.push(JSON.parse(line)) } catch { /* ignore malformed line */ }
+  }
+  const last = entries.at(-1)
+  if (!last) return { replyDoneWithBackground: false, runningBackgroundCount: 0, lastStepIndex: -1 }
+  const lastStepIndex = typeof last.step_index === 'number' ? last.step_index : -1
+  if (last.type === 'ERROR_MESSAGE') {
+    const msg = typeof last.error === 'string' ? last.error : typeof last.content === 'string' ? last.content : ''
+    return { error: msg.trim() || '后端请求失败', replyDoneWithBackground: false, runningBackgroundCount: 0, lastStepIndex }
+  }
+  const running = new Set<string>()
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    const content = typeof e.content === 'string' ? e.content : ''
+    if (e.status === 'RUNNING' && e.type !== 'PLANNER_RESPONSE') {
+      const idMatch = /task id:\s*(\S+)/i.exec(content)
+      running.add(idMatch ? idMatch[1] : `step:${e.step_index ?? i}`)
+    } else if (e.type === 'SYSTEM_MESSAGE' && content) {
+      const doneMatch = /Task id "([^"]+)" finished/i.exec(content) ?? /sender=([^\s]+)/i.exec(content)
+      if (doneMatch) running.delete(doneMatch[1])
+    }
+  }
+  const hasToolCalls = Array.isArray(last.tool_calls) && last.tool_calls.length > 0
+  const replyDone = last.type === 'PLANNER_RESPONSE' && last.status === 'DONE' && !hasToolCalls
+  return {
+    replyDoneWithBackground: replyDone && running.size > 0,
+    runningBackgroundCount: running.size,
+    lastStepIndex,
+  }
+}
+
 export function agyTrailingError(id: string): string | undefined {
   if (!id) return
   const lines = readTranscriptTailLines(agyTranscriptPath(id), 1)
@@ -175,6 +218,21 @@ export class AgyAdapter extends AcpAdapter implements HarnessAdapter {
       return `上游重试中 · ${brief.slice(0, 48)}`
     }
     return `上游异常 · ${brief.slice(0, 48)}`
+  }
+  inspectActiveTranscript(id: string) {
+    const state = agyTranscriptTailState(id)
+    if (state.error) {
+      const brief = oneLine(state.error)
+      const hint = /idle timeout|deadline exceeded|EOF|attempt\s+\d+|retry/i.test(brief)
+        ? `上游重试中 · ${brief.slice(0, 48)}`
+        : `上游异常 · ${brief.slice(0, 48)}`
+      return { hint, lastStepIndex: state.lastStepIndex }
+    }
+    return {
+      replyDoneWithBackground: state.replyDoneWithBackground,
+      runningBackgroundCount: state.runningBackgroundCount,
+      lastStepIndex: state.lastStepIndex,
+    }
   }
   preview() { return agyPreview(this.ctx.state.id, this.ctx.cwd) }
   async askSide(question: string, signal: AbortSignal) {

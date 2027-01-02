@@ -39,6 +39,13 @@ export type SteerResult = 'injected' | 'echoed' | 'fallback'
 export type ReloadAfterCommit = (warmup: (rpc: Rpc) => Promise<unknown>,
   execute: (signal: AbortSignal, commit: () => void) => Promise<void>) => Promise<void>
 
+export type ActiveTranscriptState = {
+  hint?: string
+  replyDoneWithBackground?: boolean
+  runningBackgroundCount?: number
+  lastStepIndex?: number
+}
+
 export interface HarnessAdapter {
   readonly capabilities: Capabilities
   preview?(signal: AbortSignal): Promise<Message[]>
@@ -57,6 +64,7 @@ export interface HarnessAdapter {
   redo?(): Promise<void>
   transcriptPath?(id: string): string
   activeTranscriptHint?(id: string): string | undefined
+  inspectActiveTranscript?(id: string): ActiveTranscriptState | undefined
   afterPrompt?(): string | undefined
 }
 

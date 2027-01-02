@@ -663,7 +663,7 @@ export function Sidebar(props: { tab: Session; width: number; sessions: () => vo
     contentOptions={{ paddingX: 2, paddingY: 1, gap: 1 }}>
     <box onMouseDown={props.sessions}>
       <text fg={fg}><b>Session</b></text><text fg={dim}>{s().title.slice(0, 90)}</text>
-      <text fg={accent[props.tab.harness]}>{labels[props.tab.harness]} · {s().phaseHint || s().phase || '就绪'}</text>
+      <text fg={accent[props.tab.harness]}>{labels[props.tab.harness]} · {s().phaseHint || s().phase || (s().backgroundTasks > 0 ? `后台任务 (${s().backgroundTasks})` : '就绪')}</text>
     </box>
     <Show when={s().usage}><box><text fg={fg}><b>Context</b></text><text fg={dim}>{s().usage}</text></box></Show>
     <box flexShrink={0} onMouseDown={props.usage}>

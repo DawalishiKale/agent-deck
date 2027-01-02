@@ -18,6 +18,7 @@ export class Rpc {
   private child
   private sequence = 0
   private pending = new Map<number, Pending>()
+  private keyed = new Map<string, number>()
   private closed = false
   private stderr = ''
   experimentalApi = false
@@ -59,11 +60,22 @@ export class Rpc {
     this.child.stdin.write(JSON.stringify(msg) + '\n')
   }
 
+  get pendingCount() { return this.pending.size }
+
   notify(method: string, params: Payload) { this.write({ method, params }) }
 
-  async call(method: string, params: Payload, timeout = 30000): Promise<Payload> {
+  async call(method: string, params: Payload, timeout = 30000, supersedeKey?: string): Promise<Payload> {
     const id = ++this.sequence
     let timer: ReturnType<typeof setTimeout> | undefined
+    if (supersedeKey) {
+      const prevId = this.keyed.get(supersedeKey)
+      if (prevId != null) {
+        const prev = this.pending.get(prevId)
+        this.pending.delete(prevId)
+        prev?.resolve({ superseded: true })
+      }
+      this.keyed.set(supersedeKey, id)
+    }
     try {
       return await new Promise<Payload>((resolve, reject) => {
         this.pending.set(id, { resolve, reject })
@@ -73,6 +85,7 @@ export class Rpc {
     } finally {
       clearTimeout(timer)
       this.pending.delete(id)
+      if (supersedeKey && this.keyed.get(supersedeKey) === id) this.keyed.delete(supersedeKey)
     }
   }
 
@@ -99,6 +112,7 @@ export class Rpc {
     this.closed = true
     for (const task of this.pending.values()) task.reject(error ?? new Error('已关闭'))
     this.pending.clear()
+    this.keyed.clear()
     this.child.stdin.end()
     const p = this.child
     if (p.pid && p.exitCode == null && p.signalCode == null) {
