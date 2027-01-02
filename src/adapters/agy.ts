@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { agyRewind } from '../agy-rewind'
@@ -18,32 +19,65 @@ export function agyTranscriptPath(id: string) {
 
 export { deferredPhotoFile }
 
-export function agyTrailingError(id: string): string | undefined {
-  if (!id) return
-  let raw = ''
-  try { raw = readFileSync(agyTranscriptPath(id), 'utf8') } catch { return }
-  const lines = raw.trimEnd().split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim()
-    if (!line) continue
-    let entry: Payload
-    try { entry = JSON.parse(line) } catch { return }
-    if (entry.type === 'ERROR_MESSAGE') {
-      const msg = typeof entry.error === 'string' ? entry.error : typeof entry.content === 'string' ? entry.content : ''
-      return msg.trim() || '后端请求失败'
+export function readTranscriptTailLines(file: string, maxLines = 8, initialBytes = 32_768): string[] {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const { size } = fstatSync(fd)
+    if (size <= 0) return []
+    let chunkSize = Math.min(size, Math.max(4096, initialBytes))
+    while (true) {
+      const start = Math.max(0, size - chunkSize)
+      const length = size - start
+      const buf = Buffer.allocUnsafe(length)
+      let total = 0
+      while (total < length) {
+        const n = readSync(fd, buf, total, length - total, start + total)
+        if (n <= 0) break
+        total += n
+      }
+      const slice = buf.subarray(0, total)
+      // Starting after an LF byte (0x0a) guarantees both a complete line and a valid UTF-8 boundary.
+      let decodeOffset = 0
+      if (start > 0) {
+        const nl = slice.indexOf(0x0a)
+        if (nl >= 0) decodeOffset = nl + 1
+        else if (chunkSize < size) {
+          chunkSize = Math.min(size, chunkSize * 4)
+          continue
+        }
+      }
+      const text = slice.subarray(decodeOffset).toString('utf8')
+      const lines = text.split('\n').map(l => l.trim()).filter(Boolean)
+      if (lines.length >= maxLines || start === 0) return lines.slice(-maxLines)
+      chunkSize = Math.min(size, chunkSize * 4)
     }
-    return
+  } catch { return [] }
+  finally {
+    if (fd !== undefined) { try { closeSync(fd) } catch { /* ignore */ } }
   }
 }
 
-export function hydrateAgyImages(id: string, messages: Message[]) {
-  if (!id || !messages.length) return
-  const transcript = agyTranscriptPath(id)
-  let raw = ''
-  try { raw = readFileSync(transcript, 'utf8') } catch { return }
-  const uploadsRoot = join(dirname(dirname(dirname(transcript))), '.user_uploaded') + '/'
+export function agyTrailingError(id: string): string | undefined {
+  if (!id) return
+  const lines = readTranscriptTailLines(agyTranscriptPath(id), 1)
+  const line = lines.at(-1)
+  if (!line) return
+  let entry: Payload
+  try { entry = JSON.parse(line) } catch { return }
+  if (entry.type === 'ERROR_MESSAGE') {
+    const msg = typeof entry.error === 'string' ? entry.error : typeof entry.content === 'string' ? entry.content : ''
+    return msg.trim() || '后端请求失败'
+  }
+}
+
+function parseAgyImageTurns(raw: string, uploadsRoot: string): { text: string; files: string[] }[] {
   const turns: { text: string; files: string[] }[] = []
-  for (const line of raw.split('\n')) {
+  let pos = 0
+  while (pos < raw.length) {
+    const next = raw.indexOf('\n', pos)
+    const line = next < 0 ? raw.slice(pos) : raw.slice(pos, next)
+    pos = next < 0 ? raw.length : next + 1
     if (!line || !line.includes('"USER_INPUT"')) continue
     let entry: Payload
     try { entry = JSON.parse(line) } catch { continue }
@@ -55,13 +89,15 @@ export function hydrateAgyImages(id: string, messages: Message[]) {
     if (imgBlock) {
       for (const m of imgBlock[1].matchAll(/^- ([^\n]+)$/gm)) {
         const file = m[1].trim()
-        if (file.startsWith(uploadsRoot)) {
-          try { if (statSync(file).isFile()) files.push(file) } catch { /* missing upload */ }
-        }
+        if (file.startsWith(uploadsRoot)) files.push(file)
       }
     }
     turns.push({ text, files })
   }
+  return turns
+}
+
+function applyAgyImageTurns(turns: { text: string; files: string[] }[], messages: Message[]) {
   if (!turns.some(t => t.files.length)) return
   let cursor = 0
   for (const m of messages) {
@@ -76,6 +112,37 @@ export function hydrateAgyImages(id: string, messages: Message[]) {
     const files = turns[matched].files
     if (files.length && !m.images?.length && !m.historyImages?.length) m.historyImages = files.map(deferredPhotoFile)
   }
+}
+
+export function hydrateAgyImages(id: string, messages: Message[]) {
+  if (!id || !messages.length) return
+  const transcript = agyTranscriptPath(id)
+  let raw = ''
+  try { raw = readFileSync(transcript, 'utf8') } catch { return }
+  const uploadsRoot = join(dirname(dirname(dirname(transcript))), '.user_uploaded') + '/'
+  const turns = parseAgyImageTurns(raw, uploadsRoot).map(t => ({
+    text: t.text,
+    files: t.files.filter(f => { try { return statSync(f).isFile() } catch { return false } }),
+  }))
+  applyAgyImageTurns(turns, messages)
+}
+
+export async function hydrateAgyImagesAsync(id: string, messages: Message[]) {
+  if (!id || !messages.length) return
+  const transcript = agyTranscriptPath(id)
+  let raw = ''
+  try { raw = await readFile(transcript, 'utf8') } catch { return }
+  const uploadsRoot = join(dirname(dirname(dirname(transcript))), '.user_uploaded') + '/'
+  const parsed = parseAgyImageTurns(raw, uploadsRoot)
+  if (!parsed.some(t => t.files.length)) return
+  const turns = await Promise.all(parsed.map(async t => {
+    const existing: string[] = []
+    for (const f of t.files) {
+      try { if ((await stat(f)).isFile()) existing.push(f) } catch { /* missing upload */ }
+    }
+    return { text: t.text, files: existing }
+  }))
+  applyAgyImageTurns(turns, messages)
 }
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -147,7 +214,8 @@ export class AgyAdapter extends AcpAdapter implements HarnessAdapter {
       if (override) state.title = override
     }
     if (replay && state.id && this.ctx.active(rpc)) {
-      hydrateAgyImages(state.id, replay)
+      await hydrateAgyImagesAsync(state.id, replay)
+      if (!this.ctx.active(rpc)) return undefined
       const trailing = agyTrailingError(state.id)
       if (trailing && replay.at(-1)?.kind !== 'error') replay.push({ kind: 'error', text: trailing })
       void saveAgyPreview(state.id, cwd, replay).catch(() => {})

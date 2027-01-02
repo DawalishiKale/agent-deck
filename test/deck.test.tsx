@@ -1863,3 +1863,53 @@ test('normalizeMarkdownLinks percent-encodes Chinese and spaced file:// links fo
   expect(normalizeMarkdownLinks('[说明.md](file:///home/user/文档/说明.md'))
     .toBe('[说明.md](file:///home/user/文档/说明.md')
 })
+
+test('readTranscriptTailLines and agyTrailingError read only the file tail safely across UTF-8 boundaries and long lines (#17)', async () => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { dirname, join } = await import('node:path')
+  const { agyTranscriptPath, agyTrailingError, hydrateAgyImagesAsync, messagePhotos, readTranscriptTailLines } = await import('../src/session')
+  const appData = mkdtempSync(join(tmpdir(), 'deck-tail-'))
+  const saved = process.env.AGY_APP_DATA_DIR
+  process.env.AGY_APP_DATA_DIR = appData
+  try {
+    const id = 'tail-test-session'
+    const file = agyTranscriptPath(id)
+    mkdirSync(dirname(file), { recursive: true })
+
+    // 1. Large file (>256 KiB) with multi-byte UTF-8 lines crossing chunk boundaries + trailing blank lines
+    const filler = JSON.stringify({ type: 'GENERIC', content: '中文测试🚀'.repeat(400) }) + '\n'
+    const chunks = filler.repeat(80)
+    const errLine = JSON.stringify({ type: 'ERROR_MESSAGE', error: 'API error: 中文超时 5m0s' })
+    writeFileSync(file, chunks + errLine + '\n\n  \r\n')
+    expect(readTranscriptTailLines(file, 2, 4096).length).toBe(2)
+    expect(agyTrailingError(id)).toBe('API error: 中文超时 5m0s')
+
+    // 2. Very long final ERROR_MESSAGE (> 40 KiB, exceeding default 32 KiB initial chunk)
+    const longMsg = '长错误消息-' + '甲乙丙丁'.repeat(12_000)
+    writeFileSync(file, filler.repeat(10) + JSON.stringify({ type: 'ERROR_MESSAGE', error: longMsg }) + '\n')
+    expect(agyTrailingError(id)).toBe(longMsg)
+
+    // 3. Non-error trailing line returns undefined
+    writeFileSync(file, filler.repeat(10) + JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', content: '完成' }) + '\n')
+    expect(agyTrailingError(id)).toBeUndefined()
+
+    // 4. Async image hydration works without synchronous full-file read
+    const uploadDir = join(appData, 'brain', id, '.user_uploaded')
+    mkdirSync(uploadDir, { recursive: true })
+    const imgPath = join(uploadDir, 'shot.png')
+    writeFileSync(imgPath, Buffer.from(png, 'base64'))
+    const userLine = JSON.stringify({
+      type: 'USER_INPUT',
+      content: `<USER_REQUEST>\n看图\n</USER_REQUEST>\nThe user has uploaded 1 image(s):\n- ${imgPath}\n`,
+    })
+    writeFileSync(file, userLine + '\n')
+    const msgs: import('../src/session').Message[] = [{ kind: 'user', text: '看图' }]
+    await hydrateAgyImagesAsync(id, msgs)
+    expect(messagePhotos(msgs[0])?.length).toBe(1)
+  } finally {
+    if (saved == null) delete process.env.AGY_APP_DATA_DIR
+    else process.env.AGY_APP_DATA_DIR = saved
+    rmSync(appData, { recursive: true, force: true })
+  }
+})

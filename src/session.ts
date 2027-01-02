@@ -9,7 +9,7 @@ import { deferredPhoto, type Photo } from './images'
 import { createAdapter, type AdapterEvent, type HarnessAdapter, type Input, type ReloadAfterCommit } from './adapters'
 
 export { deferredPhoto }
-export { agyTranscriptPath, agyTrailingError, deferredPhotoFile, hydrateAgyImages } from './adapters/agy'
+export { agyTranscriptPath, agyTrailingError, deferredPhotoFile, hydrateAgyImages, hydrateAgyImagesAsync, readTranscriptTailLines } from './adapters/agy'
 export { codexAccess } from './adapters/codex'
 export type ToolDisplay = 'compact' | 'full' | 'hide'
 export type ThinkingDisplay = 'summary' | 'full' | 'off'
