@@ -94,7 +94,7 @@ export class Rpc {
     return this.call('initialize', { clientInfo, protocolVersion: 1, clientCapabilities: {} })
   }
 
-  private end(error?: Error) {
+  private end(error?: Error, preserveGroup = false) {
     if (this.closed) return
     this.closed = true
     for (const task of this.pending.values()) task.reject(error ?? new Error('已关闭'))
@@ -104,6 +104,7 @@ export class Rpc {
     if (p.pid && p.exitCode == null && p.signalCode == null) {
       const kill = (signal: NodeJS.Signals) => {
         if (p.exitCode != null || p.signalCode != null) return
+        if (preserveGroup) { try { p.kill(signal) } catch { /* exited */ } return }
         try { process.kill(-p.pid!, signal) } catch { p.kill(signal) }
       }
       setTimeout(() => kill('SIGTERM'), 500).unref()
@@ -111,5 +112,5 @@ export class Rpc {
     }
     if (error) this.onExit(error)
   }
-  close() { this.end() }
+  close(options?: { preserveGroup?: boolean }) { this.end(undefined, !!options?.preserveGroup) }
 }

@@ -49,7 +49,7 @@ function bind(target: Target, socket: Socket) {
   session.attach(socket, key)
   return session
 }
-function active() { return [...sessions].filter(s => s.tab.state.phase).length + deleting.size }
+function active() { return [...sessions].filter(s => s.tab.state.phase || s.tab.state.backgroundTasks > 0).length + deleting.size }
 
 async function dispatch(socket: Socket, { command, target, data }: Request) {
   if (stopping) throw Error('服务正在停止')
@@ -70,7 +70,7 @@ async function dispatch(socket: Socket, { command, target, data }: Request) {
     case 'delete': {
       const { entry } = data, name = `${entry.harness}:${entry.id}`
       const owner = native(entry.harness, entry.id)
-      if (deleting.has(name) || owner?.tab.state.phase || owner?.subscribers.size) throw Error('该会话正在运行或仍在其他终端打开')
+      if (deleting.has(name) || owner?.tab.state.phase || (owner?.tab.state.backgroundTasks ?? 0) > 0 || owner?.subscribers.size) throw Error('该会话正在运行或仍在其他终端打开')
       deleting.add(name)
       try {
         if (owner) forget(owner)
@@ -114,7 +114,7 @@ const server = createServer(socket => {
 })
 const reaper = setInterval(() => {
   for (const session of sessions) {
-    if (session.subscribers.size || session.tab.state.phase) continue
+    if (session.subscribers.size || session.tab.state.phase || session.tab.state.backgroundTasks > 0) continue
     const ttl = session.tab.state.id ? 30 * 60_000 : 60_000
     if (Date.now() - session.idleSince > ttl) forget(session)
   }

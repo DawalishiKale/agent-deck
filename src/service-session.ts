@@ -55,9 +55,9 @@ export class HostedSession {
   }
 
   private metadata() {
-    const { id, title, phase, phaseHint, generationStartedAt, model, mode, usage, models, modes, effort, efforts, commands,
+    const { id, title, phase, phaseHint, generationStartedAt, backgroundTasks, model, mode, usage, models, modes, effort, efforts, commands,
       commandStatus, panels, todos, revertID, rewindStage, queued } = this.tab.state
-    return JSON.stringify({ id, title, phase, phaseHint, generationStartedAt, model, mode, usage, models, modes, effort, efforts,
+    return JSON.stringify({ id, title, phase, phaseHint, generationStartedAt, backgroundTasks, model, mode, usage, models, modes, effort, efforts,
       commands, commandStatus, panels, todos, revertID, rewindStage, queued })
   }
   private broadcast(frame: Payload) {
@@ -105,8 +105,8 @@ export class HostedSession {
   }
   async execute(op: Operation, data: Payload) {
     const tab = this.tab, s = tab.state
-    if (op === 'stop') return tab.stop()
-    if (op === 'reload') return tab.reload()
+    if (op === 'stop') return tab.stop(!!data.preserveGroup)
+    if (op === 'reload') return tab.reload({ preserveGroup: !!data.preserveGroup })
     if (op === 'enqueue') {
       s.showThinking = data.thinking
       return tab.enqueue(data.text, data.images.map(decodePhoto))

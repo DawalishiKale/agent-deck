@@ -1970,3 +1970,93 @@ test('checkStale and ToolGroup scope active tools to the current turn and treat 
     tab.close()
   }
 })
+
+test('idle AGY transcript sync reuses existing RPC without killing it and respects background task guards (#16, #18)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'deck-idle-sync-'))
+  const prev = process.env.AGY_APP_DATA_DIR
+  const prevCache = process.env.XDG_CACHE_HOME
+  process.env.AGY_APP_DATA_DIR = root
+  process.env.XDG_CACHE_HOME = root
+  const id = 'agy-nondestructive-1'
+  const logDir = join(root, 'brain', id, '.system_generated', 'logs')
+  const logFile = join(logDir, 'transcript.jsonl')
+  mkdirSync(logDir, { recursive: true })
+  writeFileSync(logFile, '{"step":1}\n')
+
+  let spawns = 0
+  let loads = 0
+  const closeCalls: { preserveGroup?: boolean }[] = []
+  const tab = new Session('agy', '/tmp')
+  tab.transcriptGraceMs = 0
+  tab.transcriptSyncCooldownMs = 0
+  tab.acquire = () => {
+    spawns++
+    return {
+      onEvent: () => {},
+      onRequest: () => undefined,
+      onExit: () => {},
+      init: async () => ({}),
+      notify: () => {},
+      close: (opts?: { preserveGroup?: boolean }) => { closeCalls.push(opts ?? {}) },
+      call: async (method: string) => {
+        if (method === 'session/load') { loads++; return { sessionId: id } }
+        return {}
+      },
+    } as any
+  }
+
+  try {
+    tab.state.id = id
+    await tab.resume()
+    expect(spawns).toBe(1)
+    expect(loads).toBe(1)
+
+    // Idle transcript update reuses the existing RPC without closing/respawning
+    writeFileSync(logFile, '{"step":1}\n{"step":2}\n')
+    tab.handleTranscriptChange()
+    await Bun.sleep(20)
+    expect(spawns).toBe(1)
+    expect(loads).toBe(2)
+    expect(closeCalls.length).toBe(0)
+
+    // While background tasks are active, idle transcript writes do not kill or reload the RPC
+    tab.state.backgroundTasks = 1
+    writeFileSync(logFile, '{"step":1}\n{"step":2}\n{"step":3}\n')
+    tab.handleTranscriptChange()
+    await Bun.sleep(20)
+    expect(spawns).toBe(1)
+    expect(loads).toBe(2)
+    expect(closeCalls.length).toBe(0)
+
+    // TUI guard: clicking close or running /reload while backgroundTasks > 0 opens a confirmation dialog
+    const commands = spyOn(Session.prototype, 'loadCommands').mockResolvedValue(undefined)
+    const refresh = spyOn(Catalog.prototype, 'refresh').mockResolvedValue(undefined)
+    const ui = await testRender(() => <App cwd="/tmp" harness="agy" workspace={{ tabs: [tab], active: 0, sidebar: false }} />,
+      { width: 100, height: 24, kittyKeyboard: true })
+    try {
+      await ui.renderOnce()
+      await ui.mockInput.typeText('/reload')
+      ui.mockInput.pressEnter()
+      await ui.renderOnce()
+      expect(ui.captureCharFrame()).toContain('当前会话有未结束的后台任务')
+      // Confirm first choice: reconnect while preserving process group
+      ui.mockInput.pressEnter()
+      await Bun.sleep(20)
+      expect(closeCalls.at(-1)?.preserveGroup).toBe(true)
+    } finally {
+      ui.renderer.destroy()
+      commands.mockRestore()
+      refresh.mockRestore()
+    }
+  } finally {
+    tab.close()
+    if (prev == null) delete process.env.AGY_APP_DATA_DIR
+    else process.env.AGY_APP_DATA_DIR = prev
+    if (prevCache == null) delete process.env.XDG_CACHE_HOME
+    else process.env.XDG_CACHE_HOME = prevCache
+    rmSync(root, { recursive: true, force: true })
+  }
+})

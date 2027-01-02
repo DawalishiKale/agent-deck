@@ -78,7 +78,7 @@ function fileSig(path: string) {
 
 export class Session {
   readonly state = createMutable({
-    id: '', title: '新会话', draft: '', phase: '', phaseHint: '', generationStartedAt: 0, unread: false, model: '', mode: '', usage: '',
+    id: '', title: '新会话', draft: '', phase: '', phaseHint: '', generationStartedAt: 0, backgroundTasks: 0, unread: false, model: '', mode: '', usage: '',
     messages: [] as Message[], recent: [] as Message[], models: [] as Choice[], modes: [] as Choice[],
     effort: '', efforts: [] as Choice[], commands: [] as NativeCommand[], commandStatus: '',
     panels: {} as Record<string, string[]>, todos: [] as string[],
@@ -110,6 +110,8 @@ export class Session {
   private activityTimer?: ReturnType<typeof setInterval>
   private transcriptWatcher?: FSWatcher
   private transcriptTimer?: ReturnType<typeof setTimeout>
+  private deferredSync?: ReturnType<typeof setTimeout>
+  private lastTranscriptSyncAt = 0
   private transcriptSig = ''
   private transcriptQuietUntil = 0
   private tools = new Map<string, number>()
@@ -131,6 +133,7 @@ export class Session {
   staleCheckIntervalMs = 15_000
   transcriptDebounceMs = 400
   transcriptGraceMs = 1500
+  transcriptSyncCooldownMs = 2000
   constructor(readonly harness: Harness, readonly cwd: string, entry?: Entry) {
     if (entry) { this.state.id = entry.id; this.state.title = entry.title }
     this.adapter = createAdapter(harness, {
@@ -140,6 +143,9 @@ export class Session {
   }
   get codex() { return this.harness === 'codex' }
   get ready() { return this.connected }
+  get hasBackgroundTasks() {
+    return this.state.backgroundTasks > 0 || (this.harness === 'agy' && activeTurnTools(this.state.messages).length > 0)
+  }
   async askSide(question: string) {
     if (!question.trim() || this.sideRequest) return
     const request = this.sideRequest = new AbortController()
@@ -213,6 +219,7 @@ export class Session {
   }
   private stopTranscriptWatch() {
     if (this.transcriptTimer) { clearTimeout(this.transcriptTimer); this.transcriptTimer = undefined }
+    if (this.deferredSync) { clearTimeout(this.deferredSync); this.deferredSync = undefined }
     if (this.transcriptWatcher) { try { this.transcriptWatcher.close() } catch {} this.transcriptWatcher = undefined }
   }
   private watchTranscript() {
@@ -244,11 +251,42 @@ export class Session {
     if (Date.now() < this.transcriptQuietUntil) return
     const s = this.state
     if (!s.phase) {
-      void this.reload()
+      if (s.backgroundTasks > 0) return
+      void this.sync()
     } else if (s.phase === '生成中' && !this.cancelRequested) {
       const hint = this.adapter.activeTranscriptHint?.(this.state.id)
       if (hint) s.phaseHint = hint
     }
+  }
+  async sync() {
+    const s = this.state
+    if (!this.connected || !this.rpc || !s.id || s.phase || s.backgroundTasks > 0) return
+    const now = Date.now()
+    const wait = this.lastTranscriptSyncAt + this.transcriptSyncCooldownMs - now
+    if (wait > 0) {
+      if (!this.deferredSync) {
+        this.deferredSync = setTimeout(() => {
+          this.deferredSync = undefined
+          void this.sync()
+        }, wait)
+        this.deferredSync.unref?.()
+      }
+      return
+    }
+    this.lastTranscriptSyncAt = now
+    await this.run(async (rpc, generation) => {
+      this.tools.clear()
+      this.replay = []
+      const lastTurn = await this.adapter.connect(rpc, this.replay)
+      if (generation !== this.generation || this.rpc !== rpc) return
+      this.lastTurn = lastTurn
+      if (this.replay) { s.messages = this.replay; this.replay = undefined }
+      const file = s.id && this.adapter.transcriptPath?.(s.id)
+      if (file) {
+        this.transcriptSig = fileSig(file)
+        this.transcriptQuietUntil = Date.now() + this.transcriptGraceMs
+      }
+    })
   }
   private flushText() {
     const chunk = this.pendingText
@@ -604,24 +642,24 @@ export class Session {
     this.queuedPayloads.delete(next.id)
     void this.send(payload.text, payload.images)
   }
-  async reload() {
+  async reload(options?: { preserveGroup?: boolean }) {
     const id = this.state.id
-    this.close()
+    this.close(options)
     if (!id) return
     this.state.id = id
     await this.run(async () => {})
   }
-  stop() {
+  stop(preserveGroup = false) {
     if (!this.state.phase) return
     if (this.rewindController) {
       if (this.state.rewindStage === 'pending') this.rewindController.abort(Error('已取消回退'))
       return
     }
-    if (this.state.phase !== '生成中') return this.close()
+    if (this.state.phase !== '生成中') return this.close({ preserveGroup })
     if (this.cancelRequested) {
       const id = this.state.id
-      this.close()
-      this.note('已强制断开当前任务')
+      this.close({ preserveGroup })
+      this.note(preserveGroup ? '已强制断开当前会话（尽量保留后台进程）' : '已强制断开当前任务')
       if (id) {
         this.state.id = id
         void this.run(async () => {})
@@ -632,7 +670,7 @@ export class Session {
     this.state.phaseHint = '正在取消 · 再按 Esc 强制断开'
     if (this.rpc) this.adapter.stop(this.rpc, this.turn)
   }
-  close() {
+  close(options?: { preserveGroup?: boolean }) {
     this.dismissSide()
     if (this.state.rewindStage === 'pending') this.rewindController?.abort()
     this.clearPreview()
@@ -641,7 +679,7 @@ export class Session {
     this.flushText(); this.replay = undefined
     this.discovery?.abort(); this.discovery = undefined; this.state.commandStatus = ''
     this.generation++; this.connected = false; this.turn = ''; this.cancelRequested = false; this.pendingDrain = false; this.pendingForceSend = false
-    this.state.phase = ''; this.state.phaseHint = ''
-    this.rpc?.close(); this.rpc = undefined
+    this.state.phase = ''; this.state.phaseHint = ''; this.state.backgroundTasks = 0
+    this.rpc?.close(options); this.rpc = undefined
   }
 }

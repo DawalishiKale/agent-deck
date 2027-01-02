@@ -115,7 +115,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
     }
   }
   function requestExit(keyLabel: string) {
-    const busyStandalone = !service && tabs().some(t => t.state.phase || t.state.attaching)
+    const busyStandalone = !service && tabs().some(t => t.state.phase || t.state.backgroundTasks > 0 || t.state.attaching)
     if (busyStandalone) {
       const time = performance.now()
       if (lastExit && time - lastExit < 1800) {
@@ -276,7 +276,7 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   }
   function create(cwd = current().cwd, harness = current().harness) { focus(fresh(cwd, harness)) }
   function restart() {
-    const i = tabs().findIndex(t => (!service && t.state.phase) || t.state.attaching)
+    const i = tabs().findIndex(t => (!service && (t.state.phase || t.state.backgroundTasks > 0)) || t.state.attaching)
     if (i >= 0) return notify(`标签 ${i+1} 正在处理任务，请等它完成或停止后再重启`)
     const exec = process.execve
     if (!exec) return notify('当前 Bun 不支持原地重启')
@@ -298,19 +298,36 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
       })
     })
   }
-  function close(replace = false, target: Session = current()) {
+  function performClose(replace: boolean, target: Session, preserveGroup = false) {
     const all = tabs(), index = all.indexOf(target)
     if (index < 0) return
-    if (target.state.phase || target.state.attaching) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
     const left = all.filter(t => t !== target)
     if (replace || !left.length) left.splice(index, 0, fresh(target.cwd, target.harness))
     if (target.state.id) catalogs.find(c => c.harness === target.harness)?.invalidate()
     const wasActive = target === current()
     setTabs(left)
     if (wasActive) focus(left[Math.min(index, left.length - 1)])
-    target.close()
+    target.close({ preserveGroup })
     closed.unshift(target); closed.length = Math.min(10, closed.length)
     if (replace) notify('已切换到空白会话 · Ctrl+X R 恢复上一会话')
+  }
+  function close(replace = false, target: Session = current()) {
+    const all = tabs(), index = all.indexOf(target)
+    if (index < 0) return
+    if (target.state.phase || target.state.attaching) { notify('请等待当前操作结束或双击 Esc 停止任务'); return }
+    if (!service && target.hasBackgroundTasks) {
+      setConfirm({
+        title: '该会话仍有运行中的后台任务',
+        detail: `${labels[target.harness]} · ${target.state.title} — 直接关闭可能终止后台子进程`,
+        index: 0,
+        choices: [
+          { label: '关闭标签（尽量保留后台进程）', hint: '仅退出 ACP 主进程，不强杀整个进程组', run: async () => { performClose(replace, target, true) } },
+          { label: '关闭并终止整个进程组', danger: true, hint: '发送 SIGTERM/SIGKILL 到该会话进程组', run: async () => { performClose(replace, target, false) } },
+        ],
+      })
+      return
+    }
+    performClose(replace, target)
   }
   function reopen() {
     const tab = closed.shift()
@@ -747,6 +764,18 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
   add('会话', 'reload', '强制重连并同步会话历史', '', () => {
     const tab = current()
     if (!tab.state.id) { notify('当前会话尚未建立'); return }
+    if (tab.hasBackgroundTasks) {
+      setConfirm({
+        title: '当前会话有未结束的后台任务',
+        detail: `${labels[tab.harness]} · ${tab.state.title} — 强制重连会断开当前 ACP 进程`,
+        index: 0,
+        choices: [
+          { label: '重连并尽量保留后台进程', hint: '不强杀整个进程组，随后重新加载历史', run: async () => { await tab.reload({ preserveGroup: true }) } },
+          { label: '强制重连并终止整个进程组', danger: true, hint: '会终止该会话派生的后台任务', run: async () => { await tab.reload({ preserveGroup: false }) } },
+        ],
+      })
+      return
+    }
     void tab.reload()
   })
   add('会话', 'usage', '查看账户余量与重置时间', '', () => usage())
@@ -1283,7 +1312,17 @@ export function App(props: { cwd: string; harness: Harness; workspace?: Workspac
           }
         } else {
           clearTimeout(timer); setNotice('')
-          tab.stop()
+          if (tab.state.phaseHint.includes('正在取消') && tab.hasBackgroundTasks) {
+            setConfirm({
+              title: '强制断开可能终止正在运行的后台任务',
+              detail: `${labels[tab.harness]} · ${tab.state.title}`,
+              index: 0,
+              choices: [
+                { label: '仅断开会话（尽量保留后台进程）', hint: '不强杀整个进程组，随后重新加载历史', run: async () => { tab.stop(true) } },
+                { label: '强制断开并终止整个进程组', danger: true, hint: '会终止该会话派生的后台任务', run: async () => { tab.stop(false) } },
+              ],
+            })
+          } else tab.stop()
         }
       }
       else if (key.ctrl) {

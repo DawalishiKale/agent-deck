@@ -166,7 +166,7 @@ export class RemoteSession extends Session {
     }
   }
   override async resume() { await this.request('resume') }
-  override async reload() { await this.request('reload') }
+  override async reload(options?: { preserveGroup?: boolean }) { await this.request('reload', { preserveGroup: options?.preserveGroup }) }
   async reattach() { await this.request('resume', { attachOnly: true }) }
   override async loadCommands() { await this.request('loadCommands') }
   override async send(text: string, images: Photo[] = []) {
@@ -195,7 +195,7 @@ export class RemoteSession extends Session {
     await this.request('rewind', { index, length: messages.length, text: messages[index]?.text })
   }
   override async redo() { await this.request('redo') }
-  override stop() { if (this.state.phase) void this.request('stop') }
+  override stop(preserveGroup = false) { if (this.state.phase) void this.request('stop', { preserveGroup }) }
   override close() {
     this.dismissSide()
     if (this.client.tabs.delete(this.serviceKey!)) void this.client.call('release', {}, this.target()).catch(() => {})
